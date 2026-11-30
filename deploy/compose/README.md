@@ -120,29 +120,34 @@ Terraform, [runbook](../../docs/runbook.md)).
 
 ## Memory
 
-Budgeted for the 2 GB release server:
+Sized for the 2 GB release server from 5.8 days of live-mode readings on it (#20,
+[ADR-0022](../../docs/adr/0022-size-the-release-server-from-measured-memory.md)). Peaks are
+`docker stats` on the server, 2026-11-24 to 2026-11-30.
 
-| Container | Limit | Notes |
-| --- | --- | --- |
-| `kafka` | 768 MB | heap `-Xms384m -Xmx512m`; the healthcheck CLI runs with `-Xmx64m` and only once a minute after start-up (each check is a JVM start: ~1.5 s CPU, ~+85 MB) |
-| `postgres` | 512 MB | `shared_buffers=128MB`, `shm_size: 128m` (counts toward the limit when used) |
-| `kafka-init` | 256 MB | runs once at start-up, then exits |
-| `schedule-import` | 384 MB | runs once at start-up; peak ~65 MB on the real feed (COPY streaming), Postgres peaks ~210 MB meanwhile |
-| `ingest` | 256 MB | ~33 MB in fixtures mode |
-| `stop-event-processor` | 256 MB | ~46 MB in fixtures mode; librdkafka prefetch capped at 16 MB (`queued.max.messages.kbytes`) |
-| `metrics-jobs-apply` | 128 MB | runs once at start-up, then exits |
-| `metrics-api` | 128 MB | ~48 MB in fixtures mode (uvicorn, one worker, pool of up to 4 connections); lowered from 192 MB to make room for `web` (#10) |
-| `web` | 64 MB | ~9 MB (nginx, one worker) |
+| Container | Limit | Peak | Notes |
+| --- | --- | ---: | --- |
+| `kafka` | 832 MB | 572 | limit from the configured worst case, ~800 MB: heap `-Xms384m -Xmx512m` (it grows toward 512 under load), ~205 MB outside the heap, and a healthcheck JVM. The memory is the JVM's own, not page cache. The healthcheck CLI runs with `-Xmx64m`, once a minute after start-up (each check is a JVM start: ~1.5 s CPU, ~+85 MB) |
+| `postgres` | 448 MB | 340 | `shared_buffers=128MB`, `shm_size: 128m` (counts toward the limit when used); limit from the configuration plus cache room. Page cache fills any limit, and reclaims at the limit are not pressure |
+| `kafka-init` | 256 MB | – | runs once at start-up, then exits |
+| `schedule-import` | 384 MB | ~65 | runs at start-up and from the daily timers; ~65 MB on the real feed (COPY streaming), Postgres peaks ~210 MB meanwhile |
+| `ingest` | 224 MB | 149 | peak × 1.5 |
+| `stop-event-processor` | 96 MB | 60 | peak × 1.5; librdkafka prefetch capped at 16 MB (`queued.max.messages.kbytes`) |
+| `metrics-jobs-apply` | 128 MB | – | runs once at start-up, then exits |
+| `metrics-api` | 160 MB | 104 | peak × 1.5 (uvicorn, one worker, pool of up to 4 connections); it rose slowly over the run |
+| `web` | 32 MB | 9 | nginx, one worker |
 
-The limits of the long-running containers (kafka, postgres, ingest, stop-event-processor,
-metrics-api, web) add up to 1,984 MB, which leaves almost nothing for the OS if all of them reached
-their limits at once. The limits are ceilings, not use; actual use is far lower (below), but
-the next service has to come with lower limits elsewhere or a measured case for
-overcommitting. Measured
-use on 2026-11-19 (fixtures mode, #8) was ~700 MB in total: kafka ~550, postgres ~64, ingest ~33,
-processor ~46. With metrics-api (#9, 2026-11-19): ~800 MB in total, kafka ~568, postgres ~110,
-metrics-api ~48. With web (#10, 2026-11-20): web ~9 MB. A new service needs a limit that still fits next to these; check with
-`docker stats --no-stream` after adding anything.
+**Budget rule:** the expected peaks of the long-running containers plus the OS (about
+300 MB) must fit in RAM (1,841 MiB on the t4g.small).
+- **Today:** about 1,235 + 300 MiB. The limits only contain a runaway container. Their total
+  (1,792 MiB for kafka, postgres, ingest, the processor, metrics-api and web) is more than is
+  free, which is fine because the peaks don't coincide and swap is the margin.
+- **On the server:** MemAvailable never fell below 490 MiB, swap stayed flat, and there were no
+  OOM kills.
+- **A new long-running service** comes with its measured peak and a limit by the same rules:
+  peak × 1.5 for services whose data lives in their own memory; configured memory plus margin
+  for a JVM or a database.
+- **A one-shot job** must fit in 490 MiB while it runs.
+- **Check after adding anything:** `docker stats --no-stream`, and `free -m` on the server.
 
 ### Measuring memory
 

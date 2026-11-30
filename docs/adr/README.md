@@ -17,6 +17,7 @@ when to write one: [`../process.md`](../process.md#writing-an-adr).
 | [0019](0019-pin-the-reference-time-of-live-views-with-a-session-setting.md) | Pin the reference time of live views with a session setting | Accepted |
 | [0020](0020-run-the-release-on-one-t4g-small-with-no-ssh.md) | Run the release on one t4g.small with no SSH | Accepted |
 | [0021](0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md) | Serve the site through CloudFront with an S3 origin and a CloudFront-only EC2 origin | Accepted |
+| [0022](0022-size-the-release-server-from-measured-memory.md) | Size the release server from measured memory | Accepted |
 
 ## Planned
 

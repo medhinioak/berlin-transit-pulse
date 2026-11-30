@@ -8,7 +8,7 @@ that disappeared. Producer: ingest (#7). Consumer: processor (#8).
 | --- | --- |
 | Partitions | 6 (created by `kafka-init`, deploy/compose/compose.yaml) |
 | Replication | 1 (single broker) |
-| Retention | 24 h (`retention.ms=86400000`) |
+| Retention | 24–25 h (`retention.ms=86400000` with hourly segments, `segment.ms=3600000`; Kafka deletes only closed segments, #20) |
 | Cleanup policy | `delete` (not compacted; tombstones are markers for consumers, not deletions) |
 
 ## Key

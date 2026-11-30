@@ -31,7 +31,7 @@ services:
       # Topics are created by kafka-init only, so a typo in a topic name fails loudly.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_HEAP_OPTS: -Xms384m -Xmx512m
-    mem_limit: 768m
+    mem_limit: 832m
     ports:
       - "127.0.0.1:9094:9094"
     volumes:
@@ -61,16 +61,23 @@ services:
     environment:
       KAFKA_HEAP_OPTS: -Xmx128m
     mem_limit: 256m
+    # Creates the topic, then sets its configs on an existing topic too (`--create` with
+    # `--if-not-exists` leaves an existing topic's configs alone). segment.ms: Kafka deletes
+    # only closed segments, and with the default (7 days, or 1 GiB) a segment at this volume
+    # closed after a week, so 24 h retention kept about 8 days (#20). Hourly segments keep it
+    # at 24-25 h.
     command:
-      - /opt/kafka/bin/kafka-topics.sh
-      - --bootstrap-server=kafka:9092
-      - --create
-      - --if-not-exists
-      - --topic=trip-updates
-      - --partitions=6
-      - --replication-factor=1
-      - --config=retention.ms=86400000
-      - --config=cleanup.policy=delete
+      - sh
+      - -c
+      - |
+        set -e
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server=kafka:9092 --create --if-not-exists \
+          --topic=trip-updates --partitions=6 --replication-factor=1 \
+          --config=retention.ms=86400000 --config=segment.ms=3600000 \
+          --config=cleanup.policy=delete
+        /opt/kafka/bin/kafka-configs.sh --bootstrap-server=kafka:9092 --alter \
+          --entity-type=topics --entity-name=trip-updates \
+          --add-config=retention.ms=86400000,segment.ms=3600000,cleanup.policy=delete
     restart: "no"
 
   postgres:
@@ -84,7 +91,7 @@ services:
       BTP_PG_SCHEDULE_PASSWORD: ${BTP_PG_SCHEDULE_PASSWORD:-dev_schedule}
       BTP_PG_METRICS_JOBS_PASSWORD: ${BTP_PG_METRICS_JOBS_PASSWORD:-dev_metrics_jobs}
       BTP_PG_API_PASSWORD: ${BTP_PG_API_PASSWORD:-dev_api}
-    mem_limit: 512m
+    mem_limit: 448m
     # Docker's default /dev/shm is 64 MB; parallel queries and large sorts need more.
     shm_size: 128m
     ports:
@@ -143,7 +150,7 @@ services:
     depends_on:
       kafka-init:
         condition: service_completed_successfully
-    mem_limit: 256m
+    mem_limit: 224m
     # Shutdown can take: a live request (20 s timeout), the Kafka flushes (up to 15 + 10 s)
     # and a running raw snapshot upload (up to 10 s). 60 s covers all of them.
     stop_grace_period: 60s
@@ -168,7 +175,7 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    mem_limit: 256m
+    mem_limit: 96m
     restart: unless-stopped
 
   # One-shot: creates or replaces the marts views (services/metrics-jobs/sql/views/) as
@@ -210,7 +217,7 @@ services:
     depends_on:
       metrics-jobs-apply:
         condition: service_completed_successfully
-    mem_limit: 128m
+    mem_limit: 160m
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -242,7 +249,7 @@ services:
     depends_on:
       metrics-api:
         condition: service_started
-    mem_limit: 64m
+    mem_limit: 32m
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
