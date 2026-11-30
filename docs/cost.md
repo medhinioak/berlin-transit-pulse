@@ -41,6 +41,9 @@ not in the table: CloudFront serves the site, and the server's own traffic out i
 - **Budgets and anomaly detection** are set up in the account baseline: alerts at $5 and $15
   (actual) and $20 (actual and forecast), with credits excluded so alerts show real usage, and
   a Cost Anomaly Detection alert above $3 ([`aws-account.md`](aws-account.md)).
+- **Costs by tag:** the `Project` and `Stack` cost allocation tags are activated by the release
+  stack (`deploy/terraform/release/cost.tf`, #21), so Cost Explorer can group by them from
+  activation onwards.
 - **If it gets tight:** a 1-year Compute Savings Plan (about 30% off compute), or a spot
   instance (about $0.0087 per hour, roughly $6.40 per month, but it can be interrupted).
 

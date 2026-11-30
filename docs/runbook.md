@@ -97,6 +97,25 @@ free -m && docker stats --no-stream    # memory per container
 Docker keeps 3 × 10 MB of logs per container (cloud-init sets the rotation), so logs older than
 that are gone.
 
+## Check unattended collection
+
+[`deploy/release/check-uptime.sh`](../deploy/release/check-uptime.sh) reports on the last 48
+hours: container restarts and OOM flags, gaps between ingest polls over 5 minutes, raw
+snapshots in S3 (about 576 in 48 h) and gaps between them, how many `events.trip_state` rows
+were updated, kernel OOM kills, memory and disk. It needn't be deployed; run it from your
+machine:
+
+```bash
+AWS_PROFILE=btp deploy/release/ssm-run.sh \
+  "$(terraform -chdir=deploy/terraform/release output -raw instance_id)" 300 \
+  deploy/release/check-uptime.sh
+```
+
+Each deploy pauses polling for a minute or two, so a gap at a deploy time is expected; compare
+with `gh run list -w release.yml`. The poll section covers only what Docker's log rotation
+kept, and it prints that span. Record other gaps and their causes in
+[`troubleshooting.md`](troubleshooting.md).
+
 ## Restart one service
 
 ```bash

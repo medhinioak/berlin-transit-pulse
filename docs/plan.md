@@ -76,6 +76,21 @@ Exit criteria, checked at the milestone gate on 2026-11-21 (#14):
 - Public URL showing live counts (#21).
 - A runbook for deploy, roll back, restore and shut down.
 
+Exit criteria, checked at the milestone gate (#21):
+
+- [ ] 48 hours of unattended live collection with no gap over 5 minutes, or each gap explained
+  in [`troubleshooting.md`](troubleshooting.md) (`deploy/release/check-uptime.sh`).
+- [ ] The public URL serves live data, and the README shows it.
+- [ ] Cost allocation tags active; month-to-date cost and forecast from Cost Explorer (credits
+  excluded) recorded here against the €20 ceiling.
+- [ ] Timetable change on 2026-12-13 prepared: runbook step and a reminder, or checked after
+  the change.
+- [ ] Memory measured on the server and container limits set (#20,
+  [ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md)).
+- [ ] Runbook covers deploy, roll back, restart, timers, the timetable change and shutdown
+  ([`runbook.md`](runbook.md)). Restore waits for backups (#28, M3).
+- [ ] Tag v0.2 and GitHub Release published.
+
 ### M3 Trustworthy metrics: v0.3, target 2026-12-21
 
 - Stop events finalised with the grace window, cancellations and idempotent upserts, tested on

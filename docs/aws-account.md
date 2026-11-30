@@ -96,6 +96,4 @@ plan. Check MSK before the microservices proof-of-concept issue starts.
 
 ## Later
 
-- **M2:** activate the `Project` cost allocation tag in Billing once the first tagged
-  resource exists, so Cost Explorer can split costs by stack.
 - **Paid plan:** reconsider IAM Identity Center and AWS Organizations.
