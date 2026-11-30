@@ -149,4 +149,6 @@ Keep this list true to the Makefile (`make help` lists every target).
   "load metadata" is usually a Docker Keychain prompt waiting for an answer
   (docs/troubleshooting.md).
 - The release server is a t4g.small (arm64, 2 GB RAM): build arm64 images, keep Kafka's
-  heap at about 384–512 MB, and check memory after adding anything to compose.
+  heap at about 384–512 MB, and check memory after adding anything to compose. Limits and the
+  budget rule (expected peaks plus OS fit in RAM; limits only contain a runaway): ADR-0022,
+  deploy/compose/README.md.

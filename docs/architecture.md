@@ -194,22 +194,30 @@ All regional AWS resources are in `eu-north-1` (Stockholm), see
 
 ## Memory budget
 
-The release server has 2 GB of RAM. The design target:
+The release server has 2 GB of RAM, 1,841 MiB of it visible to the OS, plus 1 GB swap
+(`vm.swappiness=10`: a margin, not working memory;
+[ADR-0020](adr/0020-run-the-release-on-one-t4g-small-with-no-ssh.md)). Sizing is decided in
+[ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md), from 5.8 days of
+live-mode readings on the server (#20, 2026-11-24 to 2026-11-30).
 
-| Component | Budget |
-| --- | --- |
-| Kafka | about 500 MB |
-| Postgres | about 400 MB |
-| Python services | about 400 MB |
-| Operating system | about 300 MB |
-| Swap | 1 GB, `vm.swappiness=10`: a margin, not working memory ([ADR-0020](adr/0020-run-the-release-on-one-t4g-small-with-no-ssh.md)) |
+| Container | Peak measured (MiB) | Limit (MiB) |
+| --- | ---: | ---: |
+| Kafka | 572 (JVM heap growing toward `-Xmx512m`) | 832 |
+| Postgres | 340 (includes page cache; before the nightly schedule jobs) | 512 |
+| ingest | 149 | 224 |
+| metrics-api | 104 (rose over the run; watched) | 160 |
+| stop-event-processor | 60 (steady state; backlog not measured) | 160 |
+| web | 9 | 32 |
 
-Measured so far, on a development machine in fixtures mode (2026-11-19): about 800 MB in total
-(Kafka about 568 MB, Postgres about 110 MB, metrics-api about 48 MB, ingest and processor about
-33 and 46 MB). The compose container limits add up to 1,984 MB for the long-running services,
-which is a ceiling, not a use. **Not yet measured on the real t4g.small** (#20, M2). If it does
-not fit, the fallback is a t4g.medium (about +$12.50 per month) or moving Postgres off the box.
-Every new service needs a limit that fits next to the others.
+- **Budget rule:** the expected peaks plus the OS (about 300 MiB) fit in RAM. With Kafka at its
+  configured worst case that is about 1,765 of 1,841 MiB, leaving about 75 MiB. The limits only
+  contain a runaway container, and they add up to 1,920 MiB, more than is free.
+- **Measured headroom:** MemAvailable never fell below 490 MiB, swap was flat, there were no
+  OOM kills, and the CPU credit balance stayed at its maximum.
+- **A new service** brings its measured peak and a limit by ADR-0022's rules. A one-shot
+  timer job must fit in 490 MiB while it runs.
+- **Disk, not memory, is the constraint:** +0.44 GB a day, full around 2027-01-18 at that
+  rate, until `stop_predictions` retention lands (M3).
 
 ## Data quality
 
