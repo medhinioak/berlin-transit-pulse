@@ -203,14 +203,15 @@ live-mode readings on the server (#20, 2026-11-24 to 2026-11-30).
 | Container | Peak measured (MiB) | Limit (MiB) |
 | --- | ---: | ---: |
 | Kafka | 572 (JVM heap growing toward `-Xmx512m`) | 832 |
-| Postgres | 340 (includes page cache) | 448 |
+| Postgres | 340 (includes page cache; before the nightly schedule jobs) | 512 |
 | ingest | 149 | 224 |
-| metrics-api | 104 | 160 |
-| stop-event-processor | 60 | 96 |
+| metrics-api | 104 (rose over the run; watched) | 160 |
+| stop-event-processor | 60 (steady state; backlog not measured) | 160 |
 | web | 9 | 32 |
 
-- **Budget rule:** the expected peaks plus the OS (about 300 MiB) fit in RAM. The limits only
-  contain a runaway container, and they add up to 1,792 MiB, more than is free.
+- **Budget rule:** the expected peaks plus the OS (about 300 MiB) fit in RAM. With Kafka at its
+  configured worst case that is about 1,765 of 1,841 MiB, leaving about 75 MiB. The limits only
+  contain a runaway container, and they add up to 1,920 MiB, more than is free.
 - **Measured headroom:** MemAvailable never fell below 490 MiB, swap was flat, there were no
   OOM kills, and the CPU credit balance stayed at its maximum.
 - **A new service** brings its measured peak and a limit by ADR-0022's rules. A one-shot

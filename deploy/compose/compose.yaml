@@ -91,7 +91,7 @@ services:
       BTP_PG_SCHEDULE_PASSWORD: ${BTP_PG_SCHEDULE_PASSWORD:-dev_schedule}
       BTP_PG_METRICS_JOBS_PASSWORD: ${BTP_PG_METRICS_JOBS_PASSWORD:-dev_metrics_jobs}
       BTP_PG_API_PASSWORD: ${BTP_PG_API_PASSWORD:-dev_api}
-    mem_limit: 448m
+    mem_limit: 512m
     # Docker's default /dev/shm is 64 MB; parallel queries and large sorts need more.
     shm_size: 128m
     ports:
@@ -175,7 +175,7 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    mem_limit: 96m
+    mem_limit: 160m
     restart: unless-stopped
 
   # One-shot: creates or replaces the marts views (services/metrics-jobs/sql/views/) as

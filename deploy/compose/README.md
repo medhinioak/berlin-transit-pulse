@@ -62,24 +62,25 @@ docker compose -p btp -f deploy/compose/compose.yaml down -v
 | Container | Image | Purpose |
 | --- | --- | --- |
 | `kafka` | `apache/kafka:4.4.0` | One broker in KRaft mode (broker and controller in one process, no ZooKeeper) |
-| `kafka-init` | `apache/kafka:4.4.0` | Creates the topics, then exits 0. Safe to re-run (`--if-not-exists`) |
+| `kafka-init` | `apache/kafka:4.4.0` | Creates the topics if missing, then sets their configs (`kafka-configs --alter`), then exits 0. Safe to re-run. It resets the configs on every start, so a change made by hand on a stack is undone by the next deploy or `make up` |
 | `postgres` | `postgres:16.16` | Database `btp` with one schema per writing service |
 | `schedule-import` | `services/schedule/Dockerfile` | Imports and activates the static GTFS, then exits 0. A no-op when the zip is unchanged. Imports the mini GTFS offline by default; `BTP_FEED_MODE=live` downloads the VBB static GTFS (see `services/schedule/README.md`) |
-| `ingest` | `services/ingest/Dockerfile` | Polls the feed and publishes changed trips to `trip-updates` ([schemas/trip-updates.md](../../schemas/trip-updates.md)). Replays `fixtures/vbb-rt/$BTP_FIXTURE_SET` (default `rush-hour`) unless `BTP_FEED_MODE=live`. 256 MB limit, 60 s stop grace period (a live request, the Kafka flushes and a raw snapshot upload) |
-| `stop-event-processor` | `services/stop-event-processor/Dockerfile` | Consumes `trip-updates` and keeps the latest prediction per trip and stop in `events.trip_state` and `events.stop_predictions` as `btp_processor` ([README](../../services/stop-event-processor/README.md)). 256 MB limit |
+| `ingest` | `services/ingest/Dockerfile` | Polls the feed and publishes changed trips to `trip-updates` ([schemas/trip-updates.md](../../schemas/trip-updates.md)). Replays `fixtures/vbb-rt/$BTP_FIXTURE_SET` (default `rush-hour`) unless `BTP_FEED_MODE=live`. 224 MB limit, 60 s stop grace period (a live request, the Kafka flushes and a raw snapshot upload) |
+| `stop-event-processor` | `services/stop-event-processor/Dockerfile` | Consumes `trip-updates` and keeps the latest prediction per trip and stop in `events.trip_state` and `events.stop_predictions` as `btp_processor` ([README](../../services/stop-event-processor/README.md)). 160 MB limit |
 | `metrics-jobs-apply` | `services/metrics-jobs/Dockerfile` | Creates or replaces the `marts` views as `btp_metrics_jobs`, then exits 0. Waits up to 60 s for the processor's tables ([README](../../services/metrics-jobs/README.md)) |
-| `metrics-api` | `services/metrics-api/Dockerfile` | Read-only HTTP API on port 8000 as `btp_api` ([README](../../services/metrics-api/README.md)). In fixtures mode it pins "now" to the recording time (ADR-0019). 128 MB limit |
-| `web` | `nginx:1.30.6-alpine` | Serves `web/` (the live page) on port 8080 and proxies `/api/` to `metrics-api:8000` ([`web/nginx.conf`](web/nginx.conf)). Resolves `metrics-api` per request, so it keeps running while the API is down (the page shows its error state). 64 MB limit |
+| `metrics-api` | `services/metrics-api/Dockerfile` | Read-only HTTP API on port 8000 as `btp_api` ([README](../../services/metrics-api/README.md)). In fixtures mode it pins "now" to the recording time (ADR-0019). 160 MB limit |
+| `web` | `nginx:1.30.6-alpine` | Serves `web/` (the live page) on port 8080 and proxies `/api/` to `metrics-api:8000` ([`web/nginx.conf`](web/nginx.conf)). Resolves `metrics-api` per request, so it keeps running while the API is down (the page shows its error state). 32 MB limit |
 
 Topics are created only by `kafka-init`. Auto-creation is off, so a misspelt topic name
-fails instead of creating a new topic. `--if-not-exists` leaves an existing topic as it is:
-changing partitions or retention here doesn't change a running broker. A topic change needs
-an ADR and an explicit `kafka-configs.sh --alter` (or `kafka-topics.sh --alter` for partitions)
-on every stack.
+fails instead of creating a new topic. `--create --if-not-exists` leaves an existing topic as it
+is, so `kafka-init` then applies `retention.ms`, `segment.ms` and `cleanup.policy` with
+`kafka-configs.sh --alter` on every start. Those three in `compose.yaml` are the source of
+truth: a value changed by hand is reset on the next start. Partitions are not altered;
+changing them needs an ADR and `kafka-topics.sh --alter` on every stack.
 
 | Topic | Partitions | Replication | Retention | Cleanup |
 | --- | --- | --- | --- | --- |
-| `trip-updates` | 6 | 1 | 24 h (`retention.ms=86400000`) | delete |
+| `trip-updates` | 6 | 1 | 24–25 h (`retention.ms=86400000`, hourly segments `segment.ms=3600000`) | delete |
 
 ## Ports
 
@@ -127,20 +128,22 @@ Sized for the 2 GB release server from 5.8 days of live-mode readings on it (#20
 | Container | Limit | Peak | Notes |
 | --- | --- | ---: | --- |
 | `kafka` | 832 MB | 572 | limit from the configured worst case, ~800 MB: heap `-Xms384m -Xmx512m` (it grows toward 512 under load), ~205 MB outside the heap, and a healthcheck JVM. The memory is the JVM's own, not page cache. The healthcheck CLI runs with `-Xmx64m`, once a minute after start-up (each check is a JVM start: ~1.5 s CPU, ~+85 MB) |
-| `postgres` | 448 MB | 340 | `shared_buffers=128MB`, `shm_size: 128m` (counts toward the limit when used); limit from the configuration plus cache room. Page cache fills any limit, and reclaims at the limit are not pressure |
+| `postgres` | 512 MB | 340 | `shared_buffers=128MB`, `shm_size: 128m` (counts toward the limit when used). Kept at 512 until a nightly schedule refresh (import, prune, VACUUM; #24) has been measured on the server (#97): the 340 peak predates those jobs. Page cache fills any limit, and reclaims at the limit are not pressure |
 | `kafka-init` | 256 MB | – | runs once at start-up, then exits |
 | `schedule-import` | 384 MB | ~65 | runs at start-up and from the daily timers; ~65 MB on the real feed (COPY streaming), Postgres peaks ~210 MB meanwhile |
 | `ingest` | 224 MB | 149 | peak × 1.5 |
-| `stop-event-processor` | 96 MB | 60 | peak × 1.5; librdkafka prefetch capped at 16 MB (`queued.max.messages.kbytes`) |
+| `stop-event-processor` | 160 MB | 60 | above peak × 1.5 (96): the peak is steady state; catching up on a backlog (16 MB prefetch, `queued.max.messages.kbytes`, plus parsed batches of 500) was not measured |
 | `metrics-jobs-apply` | 128 MB | – | runs once at start-up, then exits |
-| `metrics-api` | 160 MB | 104 | peak × 1.5 (uvicorn, one worker, pool of up to 4 connections); it rose slowly over the run |
+| `metrics-api` | 160 MB | 104 | peak × 1.5 (uvicorn, one worker, pool of up to 4 connections). Its peak rose over the run (79 in the first 24 h, median flat at ~66): watched, see ADR-0022 |
 | `web` | 32 MB | 9 | nginx, one worker |
 
 **Budget rule:** the expected peaks of the long-running containers plus the OS (about
 300 MB) must fit in RAM (1,841 MiB on the t4g.small).
-- **Today:** about 1,235 + 300 MiB. The limits only contain a runaway container. Their total
-  (1,792 MiB for kafka, postgres, ingest, the processor, metrics-api and web) is more than is
-  free, which is fine because the peaks don't coincide and swap is the margin.
+- **Today:** about 1,465 + 300 = 1,765 MiB of 1,841, counting Kafka at its configured worst case
+  (~800) rather than its measured 572. That leaves about 75 MiB. The limits only contain a
+  runaway container. Their total (1,920 MiB for kafka, postgres, ingest, the processor,
+  metrics-api and web) is more than is free, which is fine because the peaks don't coincide
+  and swap is the margin.
 - **On the server:** MemAvailable never fell below 490 MiB, swap stayed flat, and there were no
   OOM kills.
 - **A new long-running service** comes with its measured peak and a limit by the same rules:

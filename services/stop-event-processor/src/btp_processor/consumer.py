@@ -109,7 +109,9 @@ def make_consumer(settings: ProcessorSettings) -> KafkaConsumer:
             "enable.auto.commit": False,
             # A new group starts at the oldest retained message (24 h): replaying is safe.
             "auto.offset.reset": "earliest",
-            # librdkafka prefetches up to 64 MB by default; the container has 256 MB.
+            # librdkafka prefetches up to 64 MB by default. Capped at 16 MB for the whole
+            # consumer (one queue, not per partition) to fit the 160 MB container
+            # (ADR-0022), with room for a parsed batch of batch_max_messages.
             "queued.max.messages.kbytes": 16384,
         }
     )
