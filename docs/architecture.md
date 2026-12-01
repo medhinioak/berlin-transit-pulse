@@ -4,8 +4,9 @@ How berlin-transit-pulse is built, what each part is for, what was chosen over w
 is built today versus planned. Product scope is in [`spec.md`](spec.md), delivery in
 [`plan.md`](plan.md), individual decisions in [`adr/`](adr/README.md).
 
-Status as of 2026-11-20: milestone M1 is nearly done (local walking skeleton). Nothing is
-deployed to AWS yet. Every component below is marked **Built** or **Planned** with its issue.
+Status as of 2026-12-01: M2 is at its gate (#21). The release server, S3, CloudFront and the
+deploy pipeline are built and collect live data 24/7; reliability metrics are M3. Every
+component below is marked **Built** or **Planned** with its issue.
 
 ## Overview
 
@@ -300,10 +301,11 @@ The [runbook](runbook.md) covers deploy, roll back, logs, the 13 December timeta
 | `libs/common/` | Shared settings, logging, fixture loading | Built |
 | `schemas/` | Kafka message contracts | Built |
 | `fixtures/` | Recorded feed snapshots and a mini static GTFS, shared by all tests | Built |
-| `scripts/` | Fixture recording and trimming | Built |
+| `scripts/` | Fixture recording and trimming, memory measurement | Built |
 | `deploy/compose/` | The compose stack (local and release) | Built |
+| `deploy/release/` | Deploy, job and check scripts and systemd units for the release server | Built (M2) |
 | `web/` | Commuter UI | Minimal page (M1) |
-| `deploy/terraform/release/` | EC2 release stack, applied | Planned (M2) |
+| `deploy/terraform/release/` | EC2 release stack, applied | Built (M2) |
 | `deploy/terraform/aws-microservices/` | Proof of concept, applied then destroyed | Planned (alternatives) |
 | `deploy/terraform/eks/` | EKS module, plan only | Planned (alternatives) |
 | `helm/transit/` | Helm chart, tested on `kind` in CI | Planned (alternatives) |

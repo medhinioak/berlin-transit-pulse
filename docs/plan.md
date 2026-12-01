@@ -16,13 +16,13 @@ pull request.
 - Tasks are GitHub issues, one GitHub milestone per release plus "Alternatives" and
   "After launch". **GitHub is the source of truth for status**; the table below is a snapshot.
 
-## Status snapshot, 2026-11-21
+## Status snapshot, 2026-12-01
 
 | Milestone | Release | Target | Issues closed / open | State |
 | --- | --- | --- | --- | --- |
 | M1 Walking skeleton | v0.1 | 2026-11-30 | 19 / 0 | Done: v0.1 released 2026-11-21 |
-| M2 Collecting 24/7 in AWS | v0.2 | 2026-12-07 | 0 / 10 | Not started |
-| M3 Trustworthy metrics | v0.3 | 2026-12-21 | 0 / 10 | Not started |
+| M2 Collecting 24/7 in AWS | v0.2 | 2026-12-07 | 11 / 1 | At the gate (#21): live on the server since the first deploy on 2026-11-24; 48 h check pending |
+| M3 Trustworthy metrics | v0.3 | 2026-12-21 | 1 / 10 | Started: daily schedule refresh built (#24) |
 | M4 Public beta | v0.9 | 2027-01-10 | 0 / 8 | Not started |
 | M5 v1.0 launch | v1.0 | 2027-01-17 | 0 / 6 | Not started |
 | Alternatives (optional) | none | after M3 | 0 / 12 | Not started |
@@ -75,6 +75,29 @@ Exit criteria, checked at the milestone gate on 2026-11-21 (#14):
 - Fixtures mode survives the timetable change (#75; the compose default moved to fixtures in v0.1).
 - Public URL showing live counts (#21).
 - A runbook for deploy, roll back, restore and shut down.
+
+Exit criteria, checked at the milestone gate (#21):
+
+- [ ] 48 hours of unattended live collection with no gap over 5 minutes, or each gap explained
+  in [`troubleshooting.md`](troubleshooting.md) (`deploy/release/check-uptime.sh`).
+- [x] The public URL serves live data, and the README shows it
+  (<https://d2zw9mnfn5xyia.cloudfront.net>; page, `/api/health` and `/api/v1/now/by-mode`
+  checked 2026-12-01).
+- [x] Cost from Cost Explorer, credits excluded, recorded against the cost model (about €17.80
+  a month, [`cost.md`](cost.md)). Read by the maintainer on 2026-12-01: $0 for November with
+  charge type Usage, about $2 covered by credits, and a $0 forecast for December. Recorded as
+  shown. A $0 reading can't confirm the model, so the comparison moves to the M3 gate, with a
+  full month of the server behind it. Changed from the issue: cost allocation tags can't be activated on the Free plan, so
+  they move to the Paid plan upgrade ([`aws-account.md`](aws-account.md#later)).
+- [x] Timetable change on 2026-12-13 prepared: the runbook step, the daily refresh and
+  activation timers (#24, both ran with exit 0 on 2026-11-30/12-01), and a reminder for
+  2026-12-10. The active version (`d1ea1b96908b`, valid 2026-11-27 to 2027-12-11, from
+  `btp-schedule status` on the server on 2026-12-01) already covers the 13th.
+- [x] Memory measured on the server and container limits set (#20,
+  [ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md)).
+- [x] Runbook covers deploy, roll back, restart, timers, the timetable change and shutdown
+  ([`runbook.md`](runbook.md)). Restore waits for backups (#28, M3).
+- [ ] Tag v0.2 and GitHub Release published.
 
 ### M3 Trustworthy metrics: v0.3, target 2026-12-21
 
