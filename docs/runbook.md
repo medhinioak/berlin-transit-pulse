@@ -211,8 +211,11 @@ with no active version at all (a new instance) fails the deploy at this step.
 
 ## Grow the root volume
 
-The root volume holds Postgres and Kafka; `events.stop_events` grows by about 0.37 GB a day until
-the M4 Parquet export (ADR-0004). Check free space with `df -h /`. To grow it:
+The root volume holds Postgres and Kafka. What grows: `events.stop_events`, about 0.37 GB a day
+until the M4 Parquet export, once #22 is deployed (`stop_predictions` then keeps 3 service days);
+before that, `events.stop_predictions`, about 0.44 GB a day (ADR-0022). Sizes per table:
+`\dt+ events.*` in [psql](#database). Check free space with `df -h /`
+([ADR-0024](adr/0024-grow-the-release-root-volume-to-40-gb.md)). To grow it:
 
 1. Raise `volume_size` in `deploy/terraform/release/ec2.tf` in a pull request that states the
    monthly cost change ([cost](cost.md)). The plan must say `~ update in-place` on
@@ -230,7 +233,9 @@ the M4 Parquet export (ADR-0004). Check free space with `df -h /`. To grow it:
    df -h /                       # the new size
    ```
 
-EBS allows one modification per volume every 6 hours. A volume can't be shrunk.
+EBS allows up to four modifications per volume in a rolling 24 hours, each after the previous
+one completed (since January 2026; a `VolumeModificationRateExceeded` error says how long to
+wait). A volume can't be shrunk.
 
 ## If the instance is replaced
 

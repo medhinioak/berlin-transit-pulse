@@ -42,7 +42,7 @@ resource "aws_instance" "server" {
   }
 
   # Postgres and Kafka data live on this volume (no separate data volume yet). 40 GB for
-  # finalised stop events, ~0.37 GB a day until the M4 Parquet export (#101, ADR-0004).
+  # finalised stop events, ~0.37 GB a day until the M4 Parquet export (ADR-0024).
   # Growing it is an in-place change; the filesystem is then grown on the server (runbook).
   root_block_device {
     volume_type           = "gp3"

@@ -20,6 +20,7 @@ when to write one: [`../process.md`](../process.md#writing-an-adr).
 | [0021](0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md) | Serve the site through CloudFront with an S3 origin and a CloudFront-only EC2 origin | Accepted |
 | [0022](0022-size-the-release-server-from-measured-memory.md) | Size the release server from measured memory | Accepted |
 | [0023](0023-stage-record-and-prune-schedule-versions.md) | Stage, record and prune schedule versions (extends 0009) | Accepted |
+| [0024](0024-grow-the-release-root-volume-to-40-gb.md) | Grow the release root volume to 40 GB (extends 0020) | Accepted |
 
 ## Planned
 
