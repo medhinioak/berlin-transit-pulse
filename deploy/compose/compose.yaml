@@ -170,12 +170,19 @@ services:
       BTP_KAFKA_BOOTSTRAP: kafka:9092
       BTP_PG_HOST: postgres
       BTP_PG_PROCESSOR_PASSWORD: ${BTP_PG_PROCESSOR_PASSWORD:-dev_processor}
+      # Finalisation's "now" (ADR-0004, ADR-0019): the recording time in fixtures mode.
+      BTP_FEED_MODE: ${BTP_FEED_MODE:-fixtures}
+      BTP_FIXTURE_SET: ${BTP_FIXTURE_SET:-rush-hour}
+      BTP_AS_OF: ${BTP_AS_OF:-}
+      BTP_FIXTURES_DIR: /fixtures
     depends_on:
       postgres:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
     mem_limit: 160m
+    volumes:
+      - ../../fixtures/vbb-rt:/fixtures/vbb-rt:ro
     restart: unless-stopped
 
   # One-shot: creates or replaces the marts views (services/metrics-jobs/sql/views/) as

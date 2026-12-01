@@ -24,6 +24,7 @@ from google.transit.gtfs_realtime_pb2 import TripUpdate
 
 from btp_common.fixtures import load_rt_fixture
 from btp_processor.consumer import process, run
+from btp_processor.finalise import housekeep, partition_name, sweep
 from btp_processor.settings import ProcessorSettings
 from btp_processor.store import apply_schema
 
@@ -77,21 +78,30 @@ class Msg:
         return None
 
 
-def fixture_messages(prefix: str) -> list[Msg]:
+def fixture_messages(prefix: str, shift_days: int = 0) -> list[Msg]:
     """Return the rush-hour set as published: every trip per snapshot, then tombstones.
 
     Trip IDs get the prefix. Unlike ingest, unchanged trips are sent again, which only adds
-    duplicates the processor must absorb anyway.
+    duplicates the processor must absorb anyway. shift_days moves service dates, stop times
+    and feed times by whole days.
     """
+    shift = timedelta(days=shift_days)
     messages: list[Msg] = []
     previous: set[bytes] = set()
     for i, snapshot in enumerate(load_rt_fixture("rush-hour")):
-        feed_ts = int((START + timedelta(seconds=30 * i)).timestamp())
+        feed_ts = int((START + shift + timedelta(seconds=30 * i)).timestamp())
         keys: set[bytes] = set()
         for entity in snapshot.entity:
             tu = TripUpdate()
             tu.CopyFrom(entity.trip_update)
             tu.trip.trip_id = prefix + tu.trip.trip_id
+            if shift_days:
+                start = datetime.strptime(tu.trip.start_date, "%Y%m%d") + shift
+                tu.trip.start_date = start.strftime("%Y%m%d")
+                for stu in tu.stop_time_update:
+                    for event in (stu.arrival, stu.departure):
+                        if event.time:
+                            event.time += int(shift.total_seconds())
             key = f"{tu.trip.trip_id}|{tu.trip.start_date}".encode()
             keys.add(key)
             messages.append(Msg(key, tu.SerializeToString(), feed_ts))
@@ -124,7 +134,7 @@ def prefixes(conn: Connection) -> Iterator[list[str]]:
     used: list[str] = []
     yield used
     for prefix in used:
-        for table in ("trip_state", "stop_predictions"):
+        for table in ("trip_state", "stop_predictions", "stop_events"):
             conn.execute(
                 f"DELETE FROM events.{table} WHERE starts_with(trip_id, %s)",
                 (prefix,),
@@ -365,3 +375,174 @@ def test_crash_between_db_commit_and_offset_commit(
     assert first.seen + second.seen > len(messages)
 
     assert table_digest(conn, prefix) == expected
+
+
+# --- Finalisation (ADR-0004) --------------------------------------------------------------
+
+# The fixture trips moved two days past today, so the compose processor (whose "now" is the
+# recording time in fixtures mode, or now() in live mode) never finds them due, and the
+# tests' sweeps, which look only at times from the day before, never touch its rows.
+SHIFT_DAYS = (datetime.now(UTC).date() - START.date()).days + 2
+SHIFTED_AS_OF = START + timedelta(days=SHIFT_DAYS, seconds=90)  # the last snapshot's feed time
+LOWER = SHIFTED_AS_OF - timedelta(days=1)
+
+
+def set_as_of(conn: Connection, as_of: datetime | None) -> None:
+    """Pin "now" for this session (btp.as_of, ADR-0019); None goes back to now()."""
+    conn.execute("SELECT set_config('btp.as_of', %s, false)", [as_of.isoformat() if as_of else ""])
+
+
+@pytest.fixture
+def pinned(conn: Connection) -> Iterator[Connection]:
+    """Yield the connection with btp.as_of at the shifted recording time; unpin afterwards."""
+    set_as_of(conn, SHIFTED_AS_OF)
+    yield conn
+    set_as_of(conn, None)
+
+
+def events_digest(conn: Connection, prefix: str) -> tuple[int, str]:
+    """Return row count and md5 of stop_events for prefix (finalised_at excluded)."""
+    row = conn.execute(
+        """
+        SELECT count(*), coalesce(md5(string_agg(
+            (to_jsonb(e) - 'finalised_at' - 'trip_id')::text || substr(trip_id, %(n)s),
+            '|' ORDER BY trip_id, service_date, stop_sequence)), '')
+        FROM events.stop_events e WHERE starts_with(trip_id, %(p)s)
+        """,
+        {"p": prefix, "n": len(prefix) + 1},
+    ).fetchone()
+    assert row is not None
+    return row[0], row[1]
+
+
+def events_rows(conn: Connection, prefix: str) -> dict[tuple[Any, ...], Any]:
+    """Return the prefix's stop_events rows as JSON, by key."""
+    rows = conn.execute(
+        "SELECT trip_id, service_date, stop_sequence, to_jsonb(e) FROM events.stop_events e"
+        " WHERE starts_with(trip_id, %s)",
+        (prefix,),
+    ).fetchall()
+    return {tuple(r[:3]): r[3] for r in rows}
+
+
+def due_predictions(conn: Connection, prefix: str, grace_s: int = 600) -> int:
+    """Count the prefix's predictions that ADR-0004 says are due at the session's "now"."""
+    row = conn.execute(
+        """
+        WITH r AS (SELECT current_setting('btp.as_of')::timestamptz AS now)
+        SELECT count(*)
+        FROM events.stop_predictions p
+        JOIN events.trip_state t USING (trip_id, service_date), r
+        WHERE starts_with(p.trip_id, %(p)s)
+          AND (coalesce(p.departure_time, p.arrival_time) < r.now - make_interval(secs => %(g)s)
+               OR (coalesce(p.departure_time, p.arrival_time) < t.removed_at
+                   AND coalesce(p.departure_time, p.arrival_time) <= r.now))
+        """,
+        {"p": prefix, "g": grace_s},
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_sweep_finalises_every_due_stop_once(pinned: Connection, prefixes: list[str]) -> None:
+    """Due stops become events; sweeping again or replaying the topic changes nothing."""
+    conn = pinned
+    prefix = new_prefix(prefixes)
+    messages = fixture_messages(prefix, SHIFT_DAYS)
+    process(conn, messages)
+
+    first = sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    count, digest = events_digest(conn, prefix)
+    assert count == due_predictions(conn, prefix) > 0
+    assert first.finalised >= count and not first.full
+    statuses = dict(
+        conn.execute(
+            "SELECT status, count(*) FROM events.stop_events WHERE starts_with(trip_id, %s)"
+            " GROUP BY status",
+            (prefix,),
+        ).fetchall()
+    )
+    assert statuses.get("observed", 0) > 0 and statuses.get("cancelled", 0) > 0
+    # Every event is at least grace old, or of a trip that left the feed after it.
+    early = conn.execute(
+        """
+        SELECT count(*) FROM events.stop_events e
+        JOIN events.trip_state t USING (trip_id, service_date)
+        WHERE starts_with(e.trip_id, %s)
+          AND e.observed_time >= %s AND NOT coalesce(e.observed_time < t.removed_at, false)
+        """,
+        (prefix, SHIFTED_AS_OF - timedelta(seconds=600)),
+    ).fetchone()
+    assert early is not None and early[0] == 0
+
+    # A second sweep and a replay of the topic followed by a sweep add and change nothing.
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    assert events_digest(conn, prefix) == (count, digest)
+    process(conn, messages)
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    assert events_digest(conn, prefix) == (count, digest)
+
+    # Three hours later the rest of the trips are due; the rows from before, finalised_at
+    # included, stay exactly as they were.
+    before = events_rows(conn, prefix)
+    set_as_of(conn, SHIFTED_AS_OF + timedelta(hours=3))
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    after = events_rows(conn, prefix)
+    assert len(after) == due_predictions(conn, prefix) > count
+    assert {k: after[k] for k in before} == before
+
+
+def test_sweep_limit_resumes_without_gaps(pinned: Connection, prefixes: list[str]) -> None:
+    """Small sweeps, each from the window the last one returned, end with the same rows."""
+    conn = pinned
+    reference = new_prefix(prefixes)
+    process(conn, fixture_messages(reference, SHIFT_DAYS))
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+
+    prefix = new_prefix(prefixes)
+    process(conn, fixture_messages(prefix, SHIFT_DAYS))
+    lower: datetime | None = LOWER
+    for _ in range(1000):
+        result = sweep(conn, lower=lower, grace_s=600, fresh_s=120, limit=500)
+        lower = result.next_lower
+        if not result.full:
+            break
+    else:
+        pytest.fail("sweeps never caught up")
+    count, digest = events_digest(conn, prefix)
+    assert count == due_predictions(conn, prefix) > 500
+    ref_count, ref_digest = events_digest(conn, reference)
+    assert (count, digest) == (ref_count, ref_digest)
+
+
+def test_partitions_are_created_and_readable_by_metrics_jobs(pinned: Connection) -> None:
+    """The sweep creates the day's partitions; btp_metrics_jobs can read new ones."""
+    sweep(pinned, lower=LOWER, grace_s=600, fresh_s=120)
+    for days in (-1, 0, 2):
+        name = partition_name(SHIFTED_AS_OF.date() + timedelta(days=days))
+        row = pinned.execute(
+            "SELECT has_table_privilege('btp_metrics_jobs', %s, 'SELECT')", (f"events.{name}",)
+        ).fetchone()
+        assert row is not None and row[0], name
+
+
+def test_housekeeping_deletes_only_old_service_days(conn: Connection, prefixes: list[str]) -> None:
+    """Predictions and trips more than 3 days old go; newer ones and stop_events stay."""
+    prefix = new_prefix(prefixes)
+    process(conn, fixture_messages(prefix))  # service date 2026-11-18, the recording day
+    old = new_prefix(prefixes)
+    process(conn, fixture_messages(old, -5))  # 2026-11-13 and 14 (9 trips start on the 19th)
+    # "Now" as in fixtures mode: the compose processor deletes the same days.
+    set_as_of(conn, START)
+    try:
+        sweep(conn, lower=START - timedelta(days=6), grace_s=600, fresh_s=120)
+        events_before = events_digest(conn, old)
+        assert events_before[0] > 0
+        deleted = housekeep(conn)
+    finally:
+        set_as_of(conn, None)
+    assert deleted["before"] == "2026-11-15"
+    assert deleted["stop_predictions_deleted"] > 0 and deleted["trip_state_deleted"] > 0
+    assert table_digest(conn, old) == {"trip_state": (0, ""), "stop_predictions": (0, "")}
+    assert table_digest(conn, prefix)["stop_predictions"][0] > 0
+    assert events_digest(conn, old) == events_before
