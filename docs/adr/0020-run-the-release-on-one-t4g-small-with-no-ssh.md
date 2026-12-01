@@ -1,6 +1,6 @@
 # ADR-0020: Run the release on one t4g.small with no SSH
 
-- Status: Accepted
+- Status: Accepted; memory sizing in [ADR-0022](0022-size-the-release-server-from-measured-memory.md)
 - Date: 2026-11-21
 - Decider: Maintainer (@medhinioak)
 - Review: decisions fixed in issue #15 before implementation; implementation reviewed in the pull request that closes #15, 2026-11-21

@@ -66,7 +66,7 @@ proof of concept differ only in their Terraform.
 | --- | --- | --- | --- |
 | [`ingest`](../services/ingest/README.md) | Polling, diffing, raw snapshots | VBB feed → Kafka `trip-updates`; S3 | **Built** (#6, #7, #19): poll, validate, diff, publish; raw snapshot to S3 every 5 min |
 | [`stop-event-processor`](../services/stop-event-processor/README.md) | Turning predictions into finalised stop events | Kafka → Postgres `events` | **Skeleton built** (#8): latest prediction per trip and stop, idempotent. Finalisation with a grace window: planned M3 (#22, #23) |
-| [`schedule`](../services/schedule/README.md) | Static GTFS import, versions, Berlin and mode flags | VBB static zip → Postgres `schedule` | **Built** (#5): versioned import with atomic swap. Weekly refresh and pruning: planned M3 (#24) |
+| [`schedule`](../services/schedule/README.md) | Static GTFS import, versions, Berlin and mode flags | VBB static zip → Postgres `schedule` | **Built** (#5, #24): versioned import with atomic swap; daily refresh, staging before the start date, activation on the eve, version per service day, pruning, zip backup |
 | [`metrics-jobs`](../services/metrics-jobs/README.md) | Metric models, data-quality checks, Parquet export | Postgres `events`, `schedule` → Postgres `marts`; S3 | **Started** (#9): two plain SQL views. Data quality M3 (#25), metrics M3 (#29), dbt M4 (#32), Parquet M4 (#34) |
 | [`metrics-api`](../services/metrics-api/README.md) | Read-only HTTP API for the UI | Postgres `marts` (read-only role) | **Built** (#9): `/health`, `/v1/now/by-mode`. History endpoints: planned M4 (#35) |
 | [`web`](../web/) | Static, mobile-first commuter UI | metrics-api, through CloudFront | **Started** (#10): one live page (plain HTML, CSS, JS) served by nginx in compose, `/api/` proxied to metrics-api. In the release, CloudFront serves it from S3 (#17), uploaded by every deploy (#18). Full UI M4 (#36, #37, #38) |
@@ -83,11 +83,11 @@ ADR is planned, the row says which; accepted ADRs are linked.
 | **Ingestion** | Python poller (`httpx`) every 30 s with gzip, ETag and a User-Agent with contact details. Diffs each snapshot against the previous one and publishes only changed trips. Raw snapshot to S3 every 5 minutes, in a background thread ([ADR-0008](adr/0008-keep-a-raw-snapshot-every-5-minutes-for-14-days.md)). *Planned ADR-0003* | Publishing every stop update (about 206,000 per poll); a Lambda poller | Diffing cuts Kafka traffic to a few thousand messages per poll. One process is one point of failure; the container restart policy restarts it, and a restart republishes every trip as `new` |
 | **Streaming** | Apache Kafka in KRaft mode (no ZooKeeper), single broker, heap about 384–512 MB. Topic `trip-updates` keyed by trip ID and service date, 6 partitions, 24 h retention ([contract](../schemas/trip-updates.md)). *Planned ADR-0002* | MSK (about $67+ per month); Redpanda (memory-hungry); NATS JetStream; Redis Streams | A widely used log: consumers can be replayed and added independently. No replication; a production version would need it |
 | **Stream processing** | Python consumer (`confluent-kafka`) that turns predictions into observed stop events: keeps the latest prediction per (trip, stop) and finalises it once the stop time plus a grace window has passed. Idempotent upserts. *Planned ADR-0004* | Flink, Spark Structured Streaming, Faust, Bytewax | Plain Python is easy to test with recorded feeds. No exactly-once guarantee, so correctness comes from idempotent keys |
-| **Static schedule** | Import of VBB's static GTFS into a versioned Postgres schema, swapped atomically; weekly refresh. [ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md), [ADR-0017](adr/0017-define-berlin-and-mode-from-stop-ids-and-route-types.md) | Querying the zip on the fly; truncate and reload | Needs a tested refresh path before the 2026-12-13 timetable change. About 1 GB of Postgres per kept version |
+| **Static schedule** | Import of VBB's static GTFS into a versioned Postgres schema, swapped atomically; daily refresh, staged activation and pruning. **Built** (#5, #24). [ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md), [ADR-0023](adr/0023-stage-record-and-prune-schedule-versions.md), [ADR-0017](adr/0017-define-berlin-and-mode-from-stop-ids-and-route-types.md) | Querying the zip on the fly; truncate and reload | About 1 GB of Postgres per kept version; two or three are kept |
 | **Hot storage** | Postgres 16 in Docker: stop events partitioned by day with 30 days of retention, aggregate tables, data-quality results. *Planned ADR-0006* | RDS (optional while credits last); DynamoDB (wrong fit for joins and aggregations); TimescaleDB | Cheapest and fully under the project's control. The project owns backups (nightly `pg_dump` to S3) |
 | **History** | Nightly export of finalised stop events to Parquet in S3, partitioned by date and mode; DuckDB for analysis and charts. *Planned ADR-0007* | Iceberg, Athena, Redshift | Cheap and portable, and it is the archive that survives a shutdown. No ACID table format, which is fine for append-only daily files |
 | **Transformation** | `dbt-core` with `dbt-postgres` for hourly and daily aggregates, with dbt tests (M4). Plain SQL views until then | Hand-written SQL scripts; Spark | Modelling and testing discipline at low cost. One more tool to maintain. Falls back to plain SQL if the schedule slips ([cut list](plan.md#cut-list)) |
-| **Orchestration** | systemd timers on the host: dbt runs, Parquet export, GTFS refresh, backups. *Planned ADR-0011* | Airflow, Dagster, Step Functions | Fits in 2 GB and is easy to explain. No UI: job status is visible through metrics and alarms |
+| **Orchestration** | systemd timers on the host: dbt runs, Parquet export, GTFS refresh, backups. [ADR-0011](adr/0011-orchestrate-batch-jobs-with-systemd-timers-on-the-host.md); **Built** for the GTFS refresh (#24) | Airflow, Dagster, Step Functions | Fits in 2 GB and is easy to explain. No UI: job status is visible through metrics and alarms |
 | **Data quality** | Checks on every poll and every hour, results stored and shown on a status page ([below](#data-quality)). *Planned ADR-0010* | Great Expectations, Soda | Lightweight and specific to this feed. Hand-written, so each check needs a test |
 | **Monitoring and alerts** | App metrics to CloudWatch (within the free allowance of 10 custom metrics), alarms to email through SNS, healthchecks.io dead-man's switch for the poller, Kafka consumer lag as a metric | Prometheus and Grafana on the box (too much RAM) | Nearly free and AWS-native. Less visual than Grafana, so the status page is the human-facing view |
 | **API** | FastAPI, read-only, serving precomputed aggregates with cache headers | Querying raw events per request | Fast and cheap; CloudFront absorbs traffic spikes. `/api/*` through CloudFront to nginx on the server, port 80 open to CloudFront only: **Built** in M2 (#17, [ADR-0021](adr/0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md)) |
@@ -160,6 +160,11 @@ Each static GTFS zip becomes one version in `schedule`. Consumers read only view
 active version, so a swap is atomic, a failed import leaves the active version untouched and a
 rollback is one command. After a timetable change trip IDs change, so a trip is only found in
 the version it belongs to. See [ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md).
+A timetable published before its start date is staged and activated at 23:40 on the eve. Every
+activation is recorded, so each service day maps to its version (`v_*_by_service_date`): on
+the night of a change, trips of the previous day keep their old IDs. A daily timer prunes
+versions beyond the active, previous and staged ones
+([ADR-0023](adr/0023-stage-record-and-prune-schedule-versions.md)).
 "In Berlin" is decided per trip by a `de:11000:` stop ID prefix and the mode by route type
 ([ADR-0017](adr/0017-define-berlin-and-mode-from-stop-ids-and-route-types.md)).
 
@@ -189,22 +194,30 @@ All regional AWS resources are in `eu-north-1` (Stockholm), see
 
 ## Memory budget
 
-The release server has 2 GB of RAM. The design target:
+The release server has 2 GB of RAM, 1,841 MiB of it visible to the OS, plus 1 GB swap
+(`vm.swappiness=10`: a margin, not working memory;
+[ADR-0020](adr/0020-run-the-release-on-one-t4g-small-with-no-ssh.md)). Sizing is decided in
+[ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md), from 5.8 days of
+live-mode readings on the server (#20, 2026-11-24 to 2026-11-30).
 
-| Component | Budget |
-| --- | --- |
-| Kafka | about 500 MB |
-| Postgres | about 400 MB |
-| Python services | about 400 MB |
-| Operating system | about 300 MB |
-| Swap | 1 GB, `vm.swappiness=10`: a margin, not working memory ([ADR-0020](adr/0020-run-the-release-on-one-t4g-small-with-no-ssh.md)) |
+| Container | Peak measured (MiB) | Limit (MiB) |
+| --- | ---: | ---: |
+| Kafka | 572 (JVM heap growing toward `-Xmx512m`) | 832 |
+| Postgres | 340 (includes page cache; before the nightly schedule jobs) | 512 |
+| ingest | 149 | 224 |
+| metrics-api | 104 (rose over the run; watched) | 160 |
+| stop-event-processor | 60 (steady state; backlog not measured) | 160 |
+| web | 9 | 32 |
 
-Measured so far, on a development machine in fixtures mode (2026-11-19): about 800 MB in total
-(Kafka about 568 MB, Postgres about 110 MB, metrics-api about 48 MB, ingest and processor about
-33 and 46 MB). The compose container limits add up to 1,984 MB for the long-running services,
-which is a ceiling, not a use. **Not yet measured on the real t4g.small** (#20, M2). If it does
-not fit, the fallback is a t4g.medium (about +$12.50 per month) or moving Postgres off the box.
-Every new service needs a limit that fits next to the others.
+- **Budget rule:** the expected peaks plus the OS (about 300 MiB) fit in RAM. With Kafka at its
+  configured worst case that is about 1,765 of 1,841 MiB, leaving about 75 MiB. The limits only
+  contain a runaway container, and they add up to 1,920 MiB, more than is free.
+- **Measured headroom:** MemAvailable never fell below 490 MiB, swap was flat, there were no
+  OOM kills, and the CPU credit balance stayed at its maximum.
+- **A new service** brings its measured peak and a limit by ADR-0022's rules. A one-shot
+  timer job must fit in 490 MiB while it runs.
+- **Disk, not memory, is the constraint:** +0.44 GB a day, full around 2027-01-18 at that
+  rate, until `stop_predictions` retention lands (M3).
 
 ## Data quality
 
