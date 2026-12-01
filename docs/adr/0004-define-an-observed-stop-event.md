@@ -3,9 +3,10 @@
 - Status: Proposed
 - Date: 2026-12-01
 - Decider: Maintainer (@medhinioak)
-- Review: defaults set in #22; wording ("latest prediction at finalisation") approved by the
-  maintainer, 2026-12-01; implementation and live-data check in the pull request for #22,
-  independent review there (docs/process.md: stop-event finalisation), 2026-12-01
+- Review: defaults set in #22; wording ("latest prediction at finalisation") and dropping the
+  issue's vanished-trip rule approved by the maintainer after `/code-review` of PR #100;
+  implementation and live-data check in PR #100, independent review there (docs/process.md:
+  stop-event finalisation), 2026-12-01
 
 ## Context
 
@@ -47,8 +48,9 @@ predictions for 24 h of stop times (all of VBB, not only Berlin):
   higher (fewer updates seen yet), so the stale share at finalisation is at least 12.4%.
 - **Delay** (`observed`, delay present; absent for 23%): p5 −60 s, median 60 s, p95 480 s,
   p99 1,198 s; exactly 0 for 32.8%.
-- **Vanished trips:** 777 events a day are finalised early by the tombstone rule, 2,226 belong
-  to stops after their trip left the feed.
+- **Vanished trips:** 777 events a day have a time in the 10 minutes before their trip left
+  the feed (the rule in #22 would have finalised them early), 2,226 belong to stops after their
+  trip left the feed.
 - **Size:** `stop_predictions` 258 bytes a row with indexes (10.8 million rows, 2.66 GB, 11
   service days). A `stop_events` row measured 246 bytes with indexes on synthetic data; about
   280 bytes is assumed for random insert order.
@@ -60,9 +62,9 @@ A stop's **observed stop event** is its latest prediction at the moment it is fi
 that same time, `NULL` if it sent none.
 
 - **When:** a stop is finalised once its time is more than the **grace window, 10 minutes**,
-  before "now", or when its trip left the feed (tombstone) after that time. "Now" is the
-  session setting `btp.as_of` if set, else `now()` (ADR-0019). A stop without any predicted
-  time is never finalised.
+  before "now". "Now" is the session setting `btp.as_of` if set, else `now()` (ADR-0019). A
+  stop without any predicted time is never finalised. A trip leaving the feed (tombstone)
+  finalises nothing early.
 - **Status:** `cancelled` if the trip is `CANCELED`, else `skipped` for a `SKIPPED` stop,
   `no_data` for `NO_DATA`, else `observed`. `ADDED` trips are finalised like the others and
   keep their `trip_relationship`; #29 excludes them.
@@ -71,9 +73,12 @@ that same time, `NULL` if it sent none.
   Stale events are kept and flagged, not dropped.
 - **Insert-only:** each stop is written once to `events.stop_events`
   (`INSERT … ON CONFLICT DO NOTHING` on (`trip_id`, `service_date`, `stop_sequence`)). A later
-  update of the prediction, a replay of the topic or a repeated sweep never changes it.
+  update of the prediction, a replay of the topic or a repeated sweep never changes it. The row
+  records what had arrived when it was finalised: rebuilding the tables from scratch out of the
+  topic can give a different row for a stop updated after its grace window. That is the
+  accepted exception to "replaying gives the same tables".
 - **Where and how often:** inside the processor, every 60 s between consumer batches, only
-  while the consumer is caught up (less than one batch behind), at most 10,000 rows per sweep.
+  while no message is waiting (consumer lag 0), at most 10,000 rows per sweep.
 - **Storage:** `stop_events` is range-partitioned by service date, one partition per day,
   kept until the Parquet export (M4). `stop_predictions` and `trip_state` keep 3 service days.
 
@@ -100,6 +105,10 @@ changing their defaults changes the definition and needs a new ADR.
   in `marts` (#29).
 - **Finalise without waiting for the consumer to catch up:** after an outage it would freeze
   the predictions from before the outage while the backlog with newer ones is still unread.
+- **Also finalise when a trip leaves the feed** (the rule first set in #22: a stop is due once
+  its trip's tombstone came after its time): saves at most the 10-minute wait, for the same
+  data. But a trip missing from one snapshot and back in the next would have its last
+  10 minutes of stops frozen before the corrected times arrived (found in review of PR #100).
 
 ## Consequences
 
@@ -108,16 +117,18 @@ changing their defaults changes the definition and needs a new ADR.
 - Stops whose last prediction was a stale forecast are visible as such and can be excluded or
   counted as gaps.
 - A stop whose prediction moves earlier by more than 30 minutes after the cutoff passed it is
-  missed until the next processor restart (each sweep looks back 30 minutes); stops with no
-  time at all are never finalised. #23 tests these edges.
+  never finalised (each sweep, and the first one after a restart, looks back 30 minutes); stops
+  with no time at all are never finalised (none in the live data). #23 tests these edges.
 - Cancelled trips are only finalised if the feed listed their stops; a cancelled trip sent
   without stops yields no rows here, and #29 has to find it through `trip_state` and the
   schedule.
 - Storage: `stop_events` grows by about 0.37 GB a day (1.32 million rows × ~280 bytes). The
   first deploy finalises the ~10.8 million stored predictions at once (~3 GB), and housekeeping
   then keeps `stop_predictions` at about 4 service days (~1.3 GB with the new index), whose freed
-  space Postgres reuses. With 20 GB free on 2026-12-01, the disk fills around 2027-01-14, about
-  when M4 (target 2027-01-10) would export and drop partitions; see [risks](../risks.md).
+  space Postgres reuses. With 20 GB free on 2026-12-01, the 30 GB disk would fill around
+  2027-01-14, about when M4 (target 2027-01-10) would export and drop partitions. The volume is
+  grown to 50 GB (#101, decided 2026-12-01), which lasts to about early March 2027; see
+  [risks](../risks.md).
 - Whether predictions still change after the 10-minute grace window can't be read from the
   stored data (only the latest prediction is kept). After the deploy, comparing `stop_events`
   with the later state of `stop_predictions` measures it; that decides whether the window

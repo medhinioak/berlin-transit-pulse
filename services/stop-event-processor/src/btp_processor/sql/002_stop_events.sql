@@ -34,3 +34,6 @@ CREATE INDEX IF NOT EXISTS stop_events_service_date_observed
 -- The finaliser reads predictions by the time it would finalise them at.
 CREATE INDEX IF NOT EXISTS stop_predictions_due_time
     ON events.stop_predictions ((coalesce(departure_time, arrival_time)));
+
+-- Housekeeping deletes old service days in batches (finalise.housekeep).
+CREATE INDEX IF NOT EXISTS trip_state_service_date ON events.trip_state (service_date);

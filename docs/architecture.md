@@ -142,13 +142,12 @@ Terraform state lives in its own bucket (#13).
 **Built** (#22, [ADR-0004](adr/0004-define-an-observed-stop-event.md)). The feed carries
 predictions. The processor keeps the latest prediction for each (trip, service date, stop
 sequence) and, every minute between consumer batches, finalises the stops whose predicted time
-(departure, else arrival) is more than 10 minutes past, or whose trip left the feed after that
-time. Each becomes one insert-only row in `events.stop_events`, daily-partitioned by service
+(departure, else arrival) is more than 10 minutes past. Each becomes one insert-only row in `events.stop_events`, daily-partitioned by service
 date, with its status (`observed`, `cancelled`, `skipped`, `no_data`) and a quality flag:
 `stale` when the last prediction was made more than 2 minutes before the stop time.
 Cancellations arrive as updates with `schedule_relationship: CANCELED` and are not the same as
-a trip disappearing from the feed. Sweeps run only while the consumer is caught up, so a backlog
-is applied before anything is finalised. Predictions and trip states older than 3 service days
+a trip disappearing from the feed; a trip leaving the feed finalises nothing early. Sweeps run
+only while the consumer is caught up, so a backlog is applied before anything is finalised. Predictions and trip states older than 3 service days
 are deleted hourly; stop events are kept until the Parquet export (M4). Scheduled times are
 joined later, in `marts` (#29). Edge-case tests: #23.
 

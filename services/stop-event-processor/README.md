@@ -112,40 +112,52 @@ on `coalesce(departure_time, arrival_time)` serves the finaliser.
 ## Finalisation
 
 Between consumer batches, the `Finaliser` in `consumer.py` runs a sweep (`finalise.py`) every
-60 s, in one transaction:
+60 s:
 
-1. **Now** is `btp.as_of` if the session set it, else `now()`. The cutoff is now minus
+1. **Partitions** for yesterday to two days ahead (Europe/Berlin) are created if missing, in
+   their own short transaction. Creating one locks `events.stop_events` against readers, so it
+   waits at most 2 s (`lock_timeout`); if a long query holds the table, the sweep is postponed
+   by 10 s (`sweep postponed` with `lock_not_available`) and nothing is finalised.
+2. **Now** is `btp.as_of` if the session set it, else `now()`. The cutoff is now minus
    `BTP_FINALISE_GRACE_S`.
-2. **Due**: a stop whose predicted time (departure, else arrival) is before the cutoff, or
-   before its trip's `removed_at` (the trip left the feed after the stop; the time must also not
-   be after now). A stop with no time at all is never due. A trip that left the feed is not a
-   cancellation: its later stops are finalised by the cutoff like any other, with the last
-   prediction it had, so they come out `stale`.
-3. **Insert** the due stops that have no row yet, oldest first, at most 10,000 per sweep
-   (about 15 MB of Python objects), with `INSERT … ON CONFLICT DO NOTHING`. Partitions for yesterday to two days ahead (Europe/Berlin)
-   and for every service date in the batch are created first if missing.
+3. **Due**: a stop whose predicted time (departure, else arrival) is before the cutoff. A stop
+   with no time at all is never due. A trip leaving the feed finalises nothing early: it may
+   come back with corrected times. Its stops are finalised by the cutoff like any other, with
+   the last prediction it had, so they usually come out `stale`. Leaving the feed is not a
+   cancellation either.
+4. **Insert**, in one transaction, the due stops that have no row yet, oldest first, at most
+   10,000 per sweep (about 15 MB of Python objects), with `INSERT … ON CONFLICT DO NOTHING`.
+   Rows of older service days (a backlog, fixtures) get their partition created here.
 
-Which rows a sweep looks at: the first sweep after a start looks at every prediction; later
-ones at predicted times from 30 minutes before the previous cutoff (or before the last row
-reached, if the sweep hit its limit) up to now. The 30 minutes catch an update that arrives
-after the cutoff passed its stop. A stop whose time moves back by more than that before it is
-finalised is only picked up after the next restart.
+Which rows a sweep looks at: predicted times from 30 minutes before the previous cutoff (or
+before the last row reached, if the sweep hit its limit) up to the cutoff. The 30 minutes catch
+an update that arrives after the cutoff passed its stop; a stop whose time moves back by more
+than that is never finalised. After a start, the first sweep looks from 30 minutes before the
+newest stop event of the last few service days (a backward scan of one partition's index), or
+at every prediction if there is none (the first deploy).
 
-**Only when caught up.** A sweep runs only when the consumer is fewer than
-`BTP_BATCH_MAX_MESSAGES` messages behind (lag known). Otherwise it is postponed by 10 s and
-logged as `sweep postponed`: finalising before a backlog is applied would freeze stale
-predictions. If a sweep hits its 10,000-row limit (after a restart or an outage), the next one
-runs right after the following batch.
+**Only when caught up.** A sweep runs only when no message is waiting in the assigned
+partitions (lag 0, from cached watermarks). Otherwise it is postponed by 10 s and logged as
+`sweep postponed`: finalising while newer updates are unread would freeze older predictions.
+If a sweep hits its 10,000-row limit (after a restart or an outage), the next one runs right
+after the following batch.
 
-**Housekeeping** runs at most once an hour, after a sweep that didn't hit its limit: it deletes
+**Housekeeping** runs after a sweep that didn't hit its limit, at most once an hour: it deletes
 `stop_predictions` and `trip_state` rows whose `service_date` is more than 3 days before
-today (Europe/Berlin date of "now"), 10,000 rows per transaction. `stop_events` is never
-deleted from; its partitions stay until the Parquet export (M4).
+today (Europe/Berlin date of "now"), 10,000 rows per transaction and at most 10 transactions
+per run, so the consumer is never held up for long. If old rows are left (the first run after
+the deploy has about 6 million), it carries on after the next sweep instead of an hour later.
+`stop_events` is never deleted from; its partitions stay until the Parquet export (M4).
+
+**Replays.** Replaying the topic into these tables changes nothing, and neither does a second
+sweep. A stop event records what had arrived when it was finalised, though: rebuilding the
+tables from scratch out of the topic would finalise from the last prediction in the topic,
+which can differ for stops updated after their grace window.
 
 Log lines: `sweep` with `now`, `cutoff`, `candidates`, `finalised`, `observed`, `cancelled`,
 `skipped`, `no_data`, `stale`, `full`, `partitions_created`, `duration_ms`, `lag` (a warning
-when `full`); `housekeeping` with `before`, `stop_predictions_deleted`, `trip_state_deleted`,
-`duration_ms`.
+when `full`); `sweep postponed` with `lag` or `lock_not_available`; `housekeeping` with
+`before`, `stop_predictions_deleted`, `trip_state_deleted`, `done`, `duration_ms`.
 
 ## What is skipped (M1)
 
@@ -173,9 +185,11 @@ Ingest replays the four recorded snapshots in a loop and rewrites only the heade
 tables are right for the messages received; they just don't describe a real day.
 
 "Now" is pinned to the set's recording time (compose sets `BTP_FEED_MODE`), so the first
-sweep finalises the stops more than 10 minutes before the recording and those of trips that
-vanished; later loops add nothing. Housekeeping then deletes nothing, so the API keeps its
-fixture data.
+sweep finalises the stops more than 10 minutes before the recording; later loops add nothing.
+Housekeeping then deletes nothing, so the API keeps its fixture data. The quality columns mean
+nothing here: `feed_ts` is the rewritten (current) header time, weeks after the recorded stop
+times, so `prediction_lead_s` is hugely negative and every event is `fresh`. Don't test stale
+shares on fixtures.
 
 ## Not done yet
 
@@ -197,6 +211,8 @@ with one-message batches), the ordering guard, tombstones, and a crash after the
 commit but before the offset commit (on a temporary topic). For finalisation they move the
 fixtures two days past today and pin `btp.as_of` there, so the compose processor never finds
 those trips due: every due stop finalised once, repeated sweeps and a topic replay change
-nothing, limited sweeps resume without gaps, new partitions are readable by
-`btp_metrics_jobs`, and housekeeping deletes only old service days. They leave empty
+nothing, limited sweeps resume without gaps, a trip that vanishes for one snapshot keeps its
+corrected time, a restart resumes from the newest event, a reader blocking partition creation
+makes the sweep give up within the lock timeout, new partitions are readable by
+`btp_metrics_jobs`, and housekeeping deletes only old service days, in limited runs. They leave empty
 partitions for the days they used.

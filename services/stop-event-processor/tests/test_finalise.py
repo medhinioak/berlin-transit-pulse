@@ -26,6 +26,7 @@ from btp_processor.finalise import (
 NOW = datetime(2026, 11, 18, 17, 0, tzinfo=UTC)
 GRACE = timedelta(minutes=10)
 FRESH_S = 120
+RESUME = NOW - timedelta(hours=1)
 STOP = Candidate(
     trip_id="1",
     service_date=date(2026, 11, 18),
@@ -39,7 +40,6 @@ STOP = Candidate(
     stop_relationship="SCHEDULED",
     trip_relationship="SCHEDULED",
     feed_ts=NOW - timedelta(minutes=21),
-    removed_at=None,
 )
 
 
@@ -58,27 +58,9 @@ def test_due_only_strictly_after_the_grace_window() -> None:
     assert not is_due(at(NOW), NOW, GRACE)
 
 
-def test_vanished_trip_finalises_stops_before_removal() -> None:
-    """A trip that left the feed finalises its stops before removed_at, not those after."""
-    removed = NOW - timedelta(minutes=2)
-    assert is_due(at(removed - timedelta(seconds=1), removed_at=removed), NOW, GRACE)
-    assert not is_due(at(removed, removed_at=removed), NOW, GRACE)
-    assert not is_due(at(removed + timedelta(minutes=1), removed_at=removed), NOW, GRACE)
-    # ...which become due by the grace window like any other stop, but aren't cancelled.
-    t = removed + timedelta(minutes=1)
-    event = finalise_stop(at(t, removed_at=removed), t + GRACE + timedelta(seconds=1), GRACE, 120)
-    assert event is not None and event.status == "observed"
-
-
-def test_removal_after_now_does_not_finalise_future_stops() -> None:
-    """With btp.as_of pinned (fixtures), removed_at can lie after now: no future stop is due."""
-    future = at(NOW + timedelta(minutes=1), removed_at=NOW + timedelta(hours=1))
-    assert not is_due(future, NOW, GRACE)
-
-
 def test_stop_without_any_time_is_never_due() -> None:
     """No predicted time: nothing says when the stop was passed."""
-    timeless = replace(STOP, arrival_time=None, departure_time=None, removed_at=NOW)
+    timeless = replace(STOP, arrival_time=None, departure_time=None)
     assert not is_due(timeless, NOW + timedelta(days=1), GRACE)
     assert finalise_stop(timeless, NOW + timedelta(days=1), GRACE, FRESH_S) is None
 
@@ -196,44 +178,54 @@ class Calls:
         return result
 
     def housekeep(self, _conn: object) -> dict[str, Any]:
-        """Count the call."""
+        """Count the call; the first one leaves old rows behind."""
         self.housekeeping += 1
-        return {}
+        return {"done": self.housekeeping > 1}
+
+    def resume_lower(self, _conn: object, _grace_s: int) -> datetime:
+        """Return a fixed resume point."""
+        return RESUME
 
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    """Patch sweep and housekeep in the consumer module."""
-    c = Calls(full=[False, True, False, False])
+    """Patch sweep, housekeep and resume_lower in the consumer module."""
+    c = Calls(full=[False, False, True, False, False])
     monkeypatch.setattr(consumer, "sweep", c.sweep)
     monkeypatch.setattr(consumer, "housekeep", c.housekeep)
+    monkeypatch.setattr(consumer, "resume_lower", c.resume_lower)
     return c
 
 
 def test_finaliser_waits_until_caught_up(calls: Calls) -> None:
-    """Unknown lag or a backlog postpones the sweep by 10 s."""
-    f = Finaliser(grace_s=600, fresh_s=120, max_lag=500)
+    """Unknown lag or any unread message postpones the sweep by 10 s."""
+    f = Finaliser(grace_s=600, fresh_s=120)
     conn: Any = None
     assert f.due(0)
     f.tick(conn, None, 0)
-    f.tick(conn, 500, 0)
+    f.tick(conn, 1, 0)
     assert calls.lowers == [] and not f.due(9) and f.due(10)
 
 
 def test_finaliser_schedule(calls: Calls) -> None:
-    """First sweep scans all, then from the returned window; full sweeps repeat at once."""
-    f = Finaliser(grace_s=600, fresh_s=120, max_lag=500)
+    """First sweep resumes from the newest event, then from the returned window.
+
+    Full sweeps repeat at once; unfinished housekeeping continues after the next sweep.
+    """
+    f = Finaliser(grace_s=600, fresh_s=120)
     conn: Any = None
-    f.tick(conn, 0, 0)  # not full: housekeeping runs, next sweep in 60 s
-    assert calls.lowers == [None] and calls.housekeeping == 1
+    f.tick(conn, 0, 0)  # housekeeping leaves rows: it runs again after the next sweep
+    assert calls.lowers == [RESUME] and calls.housekeeping == 1
     assert not f.due(59) and f.due(60)
-    f.tick(conn, 0, 60)  # full: next sweep at once, no housekeeping
-    assert f.due(60) and calls.housekeeping == 1
-    f.tick(conn, 0, 61)  # not full, but housekeeping ran less than an hour ago
-    assert calls.housekeeping == 1
-    assert calls.lowers[1:] == [NOW - GRACE - LOOKBACK] * 2
-    f.tick(conn, 0, 3600)
+    f.tick(conn, 0, 60)  # housekeeping finishes: next one in an hour
     assert calls.housekeeping == 2
+    f.tick(conn, 0, 120)  # full: next sweep at once, no housekeeping
+    assert f.due(120) and calls.housekeeping == 2
+    f.tick(conn, 0, 121)  # not full, but housekeeping ran less than an hour ago
+    assert calls.housekeeping == 2
+    assert calls.lowers[1:] == [NOW - GRACE - LOOKBACK] * 3
+    f.tick(conn, 0, 3660)
+    assert calls.housekeeping == 3
 
 
 def test_next_window_starts_lookback_before_where_the_sweep_got_to() -> None:
@@ -241,5 +233,3 @@ def test_next_window_starts_lookback_before_where_the_sweep_got_to() -> None:
     cutoff = NOW - GRACE
     assert next_lower(cutoff, None) == cutoff - LOOKBACK
     assert next_lower(cutoff, NOW - timedelta(hours=5)) == NOW - timedelta(hours=5) - LOOKBACK
-    # A full sweep ending on a vanished trip's stop after the cutoff doesn't skip ahead.
-    assert next_lower(cutoff, NOW - timedelta(minutes=1)) == cutoff - LOOKBACK

@@ -1,9 +1,9 @@
 """Finalise observed stop events from the latest predictions (ADR-0004), and housekeeping.
 
 A stop is final once its last predicted time (departure, else arrival) is more than the grace
-window in the past, or its trip left the feed after that time. It is then written once to
-events.stop_events and never changed. The pure functions decide what a stop's row is; sweep()
-selects candidates, applies them and inserts in one transaction.
+window in the past. It is then written once to events.stop_events and never changed. A trip
+leaving the feed finalises nothing early: it may come back with corrected times. The pure
+functions decide what a stop's row is; sweep() selects the due stops and inserts them.
 
 "Now" is the session setting btp.as_of if set, else the database's now() (ADR-0019).
 """
@@ -26,13 +26,17 @@ Kind = Literal["departure", "arrival"]
 # one runs right after the following consumer batch instead of a minute later.
 SWEEP_LIMIT = 10_000
 # Each sweep looks this far back before the previous cutoff, for predictions that arrive
-# after the cutoff passed them (a late update, or a time moved earlier). Older ones are only
-# picked up by the full sweep after a restart.
+# after the cutoff passed them (a late update, or a time moved earlier). After a restart the
+# first sweep starts this far before the newest stop event already written.
 LOOKBACK = timedelta(minutes=30)
 # Housekeeping keeps predictions and trip states of the last KEEP_DAYS service days before
-# today (Europe/Berlin), deleting in batches of DELETE_BATCH rows, one transaction each.
+# today (Europe/Berlin), deleting in batches of DELETE_BATCH rows, one transaction each, and
+# at most HOUSEKEEPING_BATCHES per call so the consumer isn't held up; the rest goes next time.
 KEEP_DAYS = 3
 DELETE_BATCH = 10_000
+HOUSEKEEPING_BATCHES = 10
+# Creating a partition locks the parent table; wait at most this long behind readers.
+LOCK_TIMEOUT = "2s"
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,6 @@ class Candidate:
     stop_relationship: str
     trip_relationship: str
     feed_ts: datetime
-    removed_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -97,16 +100,12 @@ def due_time(c: Candidate) -> datetime | None:
 
 
 def is_due(c: Candidate, now: datetime, grace: timedelta) -> bool:
-    """Return True if the stop's time is more than grace before now, or before its trip left.
+    """Return True if the stop's time is more than grace before now.
 
-    A stop without any predicted time is never due: nothing says when it was passed. A time
-    after now is never due either (in fixtures mode removed_at can be later than btp.as_of).
+    A stop without any predicted time is never due: nothing says when it was passed.
     """
     at = due_time(c)
-    if at is None:
-        return False
-    left_after = c.removed_at is not None and at < c.removed_at and at <= now
-    return at < now - grace or left_after
+    return at is not None and at < now - grace
 
 
 def status(trip_relationship: str, stop_relationship: str) -> Status:
@@ -181,23 +180,29 @@ SELECT r, (r AT TIME ZONE 'Europe/Berlin')::date
 FROM (SELECT coalesce(nullif(current_setting('btp.as_of', true), '')::timestamptz, now()) AS r) x
 """
 
-# Superset of the due stops (is_due decides): not yet final, time in (lower, now], and either
-# past the cutoff or of a trip that left the feed. Oldest first, so a full sweep leaves no gap.
+# The due stops (is_due, as SQL) not yet final, with a time after lower. Oldest first, so a
+# sweep cut short by its limit leaves no gap behind it.
 CANDIDATES = """
 SELECT p.trip_id, p.service_date, p.stop_sequence, p.stop_id, t.route_id,
        p.arrival_time, p.arrival_delay, p.departure_time, p.departure_delay,
-       p.stop_schedule_relationship, t.schedule_relationship, p.feed_ts, t.removed_at
+       p.stop_schedule_relationship, t.schedule_relationship, p.feed_ts
 FROM events.stop_predictions p
 JOIN events.trip_state t USING (trip_id, service_date)
 WHERE coalesce(p.departure_time, p.arrival_time) > %(lower)s::timestamptz
-  AND coalesce(p.departure_time, p.arrival_time) <= %(now)s
-  AND (coalesce(p.departure_time, p.arrival_time) < %(cutoff)s OR t.removed_at IS NOT NULL)
+  AND coalesce(p.departure_time, p.arrival_time) < %(cutoff)s
   AND NOT EXISTS (
       SELECT 1 FROM events.stop_events e
       WHERE e.trip_id = p.trip_id AND e.service_date = p.service_date
         AND e.stop_sequence = p.stop_sequence)
 ORDER BY coalesce(p.departure_time, p.arrival_time)
 LIMIT %(limit)s
+"""
+
+# Newest event of one service day before the cutoff: a backward scan of one partition's
+# (service_date, observed_time) index. Events after the cutoff can only come from tests.
+NEWEST_EVENT = """
+SELECT max(observed_time) FROM events.stop_events
+WHERE service_date = %s AND observed_time < %s
 """
 
 PARTITIONS = """
@@ -264,17 +269,38 @@ def reference(conn: Connection) -> tuple[datetime, date]:
 
 
 def ensure_partitions(conn: Connection, days: Sequence[date]) -> int:
-    """Create the stop_events partitions that are missing; return how many were created."""
+    """Create the stop_events partitions that are missing; return how many were created.
+
+    Creating one locks events.stop_events against readers, so the caller's transaction should
+    be short; it waits at most LOCK_TIMEOUT (psycopg.errors.LockNotAvailable otherwise).
+    """
     existing = {r[0] for r in conn.execute(PARTITIONS).fetchall()}
-    created = 0
-    for day in days:
-        name = partition_name(day)
-        if name not in existing:
-            conn.execute(
-                CREATE_PARTITION.format(name=name, start=day, end=day + timedelta(days=1)).encode()
-            )
-            created += 1
-    return created
+    missing = [day for day in days if partition_name(day) not in existing]
+    if missing:
+        conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'".encode())
+    for day in missing:
+        conn.execute(
+            CREATE_PARTITION.format(
+                name=partition_name(day), start=day, end=day + timedelta(days=1)
+            ).encode()
+        )
+    return len(missing)
+
+
+def resume_lower(conn: Connection, grace_s: int) -> datetime | None:
+    """Return where the first sweep after a start looks from: LOOKBACK before the newest event.
+
+    Sweeps finalise oldest first, so every due stop before that event is final already. None
+    (look at everything) if no events exist for the kept service days, e.g. on the first start.
+    """
+    now, today = reference(conn)
+    cutoff = now - timedelta(seconds=grace_s)
+    for back in range(-1, KEEP_DAYS + 2):
+        row = conn.execute(NEWEST_EVENT, (today - timedelta(days=back), cutoff)).fetchone()
+        if row is not None and row[0] is not None:
+            newest: datetime = row[0]
+            return newest - LOOKBACK
+    return None
 
 
 def sweep(
@@ -285,20 +311,25 @@ def sweep(
     fresh_s: int,
     limit: int = SWEEP_LIMIT,
 ) -> SweepResult:
-    """Finalise the due stops with a time after lower (None: all) in one transaction.
+    """Finalise the due stops with a time after lower (None: all); return what was done.
 
-    Inserts at most limit rows, oldest first; existing rows are never changed.
+    Inserts at most limit rows, oldest first; existing rows are never changed. Partitions
+    for yesterday to two days ahead are created first, in their own short transaction.
+    Raises psycopg.errors.LockNotAvailable if a partition can't be created within
+    LOCK_TIMEOUT; nothing is finalised then.
     """
     started = time.monotonic()
     grace = timedelta(seconds=grace_s)
     with conn.transaction():
+        _now, today = reference(conn)
+        created = ensure_partitions(conn, partition_dates(today, set()))
+    with conn.transaction():
         now, today = reference(conn)
-        result = SweepResult(now=now, cutoff=now - grace)
+        result = SweepResult(now=now, cutoff=now - grace, partitions_created=created)
         rows = conn.execute(
             CANDIDATES,
             {
                 "lower": lower if lower is not None else "-infinity",
-                "now": now,
                 "cutoff": result.cutoff,
                 "limit": limit,
             },
@@ -306,8 +337,9 @@ def sweep(
         candidates = [Candidate(*row) for row in rows]
         events = [e for c in candidates if (e := finalise(c, now, grace, fresh_s)) is not None]
         result.candidates = len(candidates)
-        result.partitions_created = ensure_partitions(
-            conn, partition_dates(today, {e.service_date for e in events})
+        # Rows of older service days (a backlog, fixtures) may need a partition of their own.
+        result.partitions_created += ensure_partitions(
+            conn, sorted({e.service_date for e in events})
         )
         if events:
             columns = [list(col) for col in zip(*(astuple(e) for e in events), strict=True)]
@@ -322,23 +354,36 @@ def sweep(
     return result
 
 
-def housekeep(conn: Connection, keep_days: int = KEEP_DAYS) -> dict[str, Any]:
+def housekeep(
+    conn: Connection, keep_days: int = KEEP_DAYS, max_batches: int = HOUSEKEEPING_BATCHES
+) -> dict[str, Any]:
     """Delete predictions and trip states older than keep_days service days; return counts.
 
+    Stops after max_batches batches; "done" is False if old rows are left for the next call.
     stop_events is never touched: its partitions are kept until the Parquet export (M4).
     """
     started = time.monotonic()
     _now, today = reference(conn)
     before = today - timedelta(days=keep_days)
-    deleted: dict[str, Any] = {"before": before.isoformat()}
+    deleted: dict[str, Any] = {
+        "before": before.isoformat(),
+        "stop_predictions_deleted": 0,
+        "trip_state_deleted": 0,
+        "done": False,
+    }
+    batches = 0
     for table in ("stop_predictions", "trip_state"):
         total = 0
-        while True:
+        n = DELETE_BATCH
+        while n == DELETE_BATCH and batches < max_batches:
             with conn.transaction():
                 n = conn.execute(DELETE_OLD.format(table=table), (before, DELETE_BATCH)).rowcount
             total += n
-            if n < DELETE_BATCH:
-                break
+            batches += 1
         deleted[f"{table}_deleted"] = total
+        if n == DELETE_BATCH:  # out of batches with rows left
+            break
+    else:
+        deleted["done"] = True
     deleted["duration_ms"] = round((time.monotonic() - started) * 1000)
     return deleted

@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import psycopg
@@ -21,10 +21,18 @@ from confluent_kafka import Consumer as KafkaConsumer
 from confluent_kafka import Message, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic
 from google.transit.gtfs_realtime_pb2 import TripUpdate
+from psycopg.errors import LockNotAvailable
 
 from btp_common.fixtures import load_rt_fixture
+from btp_processor import finalise
 from btp_processor.consumer import process, run
-from btp_processor.finalise import housekeep, partition_name, sweep
+from btp_processor.finalise import (
+    LOOKBACK,
+    housekeep,
+    partition_name,
+    resume_lower,
+    sweep,
+)
 from btp_processor.settings import ProcessorSettings
 from btp_processor.store import apply_schema
 
@@ -434,9 +442,7 @@ def due_predictions(conn: Connection, prefix: str, grace_s: int = 600) -> int:
         FROM events.stop_predictions p
         JOIN events.trip_state t USING (trip_id, service_date), r
         WHERE starts_with(p.trip_id, %(p)s)
-          AND (coalesce(p.departure_time, p.arrival_time) < r.now - make_interval(secs => %(g)s)
-               OR (coalesce(p.departure_time, p.arrival_time) < t.removed_at
-                   AND coalesce(p.departure_time, p.arrival_time) <= r.now))
+          AND coalesce(p.departure_time, p.arrival_time) < r.now - make_interval(secs => %(g)s)
         """,
         {"p": prefix, "g": grace_s},
     ).fetchone()
@@ -463,14 +469,10 @@ def test_sweep_finalises_every_due_stop_once(pinned: Connection, prefixes: list[
         ).fetchall()
     )
     assert statuses.get("observed", 0) > 0 and statuses.get("cancelled", 0) > 0
-    # Every event is at least grace old, or of a trip that left the feed after it.
+    # Every event is more than the grace window old, also those of trips that left the feed.
     early = conn.execute(
-        """
-        SELECT count(*) FROM events.stop_events e
-        JOIN events.trip_state t USING (trip_id, service_date)
-        WHERE starts_with(e.trip_id, %s)
-          AND e.observed_time >= %s AND NOT coalesce(e.observed_time < t.removed_at, false)
-        """,
+        "SELECT count(*) FROM events.stop_events WHERE starts_with(trip_id, %s)"
+        " AND observed_time >= %s",
         (prefix, SHIFTED_AS_OF - timedelta(seconds=600)),
     ).fetchone()
     assert early is not None and early[0] == 0
@@ -515,6 +517,79 @@ def test_sweep_limit_resumes_without_gaps(pinned: Connection, prefixes: list[str
     assert (count, digest) == (ref_count, ref_digest)
 
 
+def test_vanished_trip_that_returns_keeps_its_corrected_time(
+    pinned: Connection, prefixes: list[str]
+) -> None:
+    """Leaving the feed finalises nothing early; a trip that comes back is finalised later."""
+    conn = pinned
+    prefix = new_prefix(prefixes)
+    update = next(m for m in fixture_messages(prefix, SHIFT_DAYS) if m.value() is not None)
+    tu = TripUpdate.FromString(update.value() or b"")
+    stu = tu.stop_time_update[0]
+    stop_at = SHIFTED_AS_OF - timedelta(minutes=5)  # inside the grace window
+    stu.ClearField("arrival")
+    stu.departure.time = int(stop_at.timestamp())
+    stu.departure.delay = 60
+    t = int(SHIFTED_AS_OF.timestamp())
+    process(conn, [Msg(update.key(), tu.SerializeToString(), t - 360)])
+    process(conn, [Msg(update.key(), None, t - 240)])  # gone for one snapshot...
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    assert stu.stop_sequence not in {k[2] for k in events_rows(conn, prefix)}
+
+    stu.departure.time = int((stop_at + timedelta(seconds=90)).timestamp())
+    stu.departure.delay = 150
+    process(conn, [Msg(update.key(), tu.SerializeToString(), t - 210)])  # ...and back, corrected
+    set_as_of(conn, SHIFTED_AS_OF + timedelta(minutes=10))
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    rows = events_rows(conn, prefix)
+    key = next(k for k in rows if k[2] == stu.stop_sequence)
+    assert rows[key]["delay_s"] == 150
+
+
+def test_resume_point_after_a_restart(pinned: Connection, prefixes: list[str]) -> None:
+    """A restart resumes LOOKBACK before the newest event and finds what is due since."""
+    conn = pinned
+    prefix = new_prefix(prefixes)
+    process(conn, fixture_messages(prefix, SHIFT_DAYS))
+    sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+    newest = conn.execute(
+        "SELECT max(observed_time) FROM events.stop_events WHERE starts_with(trip_id, %s)",
+        (prefix,),
+    ).fetchone()
+    assert newest is not None
+    assert resume_lower(conn, 600) == newest[0] - LOOKBACK
+
+    set_as_of(conn, SHIFTED_AS_OF + timedelta(hours=3))
+    sweep(conn, lower=resume_lower(conn, 600), grace_s=600, fresh_s=120)
+    assert events_digest(conn, prefix)[0] == due_predictions(conn, prefix)
+
+
+def test_partition_lock_timeout_finalises_nothing(conn: Connection) -> None:
+    """A reader holding stop_events makes a sweep that needs a partition give up quickly."""
+    day = date(2099, 1, 1) + timedelta(days=uuid.uuid4().int % 300)
+    settings = ProcessorSettings()
+    set_as_of(conn, datetime(day.year, day.month, day.day, 12, tzinfo=UTC))
+    try:
+        with psycopg.connect(
+            host=settings.pg_host,
+            port=settings.pg_port,
+            dbname=settings.pg_db,
+            user=settings.pg_user,
+            password=settings.pg_processor_password,
+        ) as reader:
+            reader.execute("SELECT count(*) FROM events.stop_events WHERE false")
+            started = time.monotonic()
+            with pytest.raises(LockNotAvailable):
+                sweep(conn, lower=LOWER, grace_s=600, fresh_s=120)
+            assert time.monotonic() - started < 10
+            reader.rollback()
+        assert sweep(conn, lower=LOWER, grace_s=600, fresh_s=120).partitions_created == 4
+    finally:
+        set_as_of(conn, None)
+        for n in range(-1, 3):
+            conn.execute(f"DROP TABLE IF EXISTS events.{partition_name(day + timedelta(days=n))}")
+
+
 def test_partitions_are_created_and_readable_by_metrics_jobs(pinned: Connection) -> None:
     """The sweep creates the day's partitions; btp_metrics_jobs can read new ones."""
     sweep(pinned, lower=LOWER, grace_s=600, fresh_s=120)
@@ -546,3 +621,26 @@ def test_housekeeping_deletes_only_old_service_days(conn: Connection, prefixes: 
     assert table_digest(conn, old) == {"trip_state": (0, ""), "stop_predictions": (0, "")}
     assert table_digest(conn, prefix)["stop_predictions"][0] > 0
     assert events_digest(conn, old) == events_before
+
+
+def test_housekeeping_stops_after_its_batches(
+    conn: Connection, prefixes: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With rows left after max_batches, it reports not done; repeated calls finish."""
+    monkeypatch.setattr(finalise, "DELETE_BATCH", 1000)
+    old = new_prefix(prefixes)
+    process(conn, fixture_messages(old, -5))
+    stops = table_digest(conn, old)["stop_predictions"][0]
+    assert stops > 2000
+    set_as_of(conn, START)
+    try:
+        first = housekeep(conn, max_batches=1)
+        assert first["stop_predictions_deleted"] == 1000 and not first["done"]
+        for _ in range(20):
+            if housekeep(conn, max_batches=2)["done"]:
+                break
+        else:
+            pytest.fail("housekeeping never finished")
+    finally:
+        set_as_of(conn, None)
+    assert table_digest(conn, old) == {"trip_state": (0, ""), "stop_predictions": (0, "")}

@@ -22,10 +22,11 @@ from typing import Any, Literal, Protocol
 import psycopg
 from confluent_kafka import Consumer as KafkaConsumer
 from confluent_kafka import KafkaError, KafkaException, Message, TopicPartition
+from psycopg.errors import LockNotAvailable
 from pydantic import ValidationError
 
 from btp_common.logging import configure_logging
-from btp_processor.finalise import housekeep, sweep
+from btp_processor.finalise import housekeep, resume_lower, sweep
 from btp_processor.parse import Headers, Removal, Skipped, Update, parse_message
 from btp_processor.settings import ProcessorSettings, reference_time
 from btp_processor.store import Connection, apply_batch, apply_schema
@@ -192,9 +193,10 @@ def process(conn: Connection, messages: Sequence[KafkaMessage]) -> dict[str, Any
 class Finaliser:
     """Runs a sweep every interval_s and housekeeping every housekeeping_s, when caught up.
 
-    Caught up means the consumer is fewer than max_lag messages behind: finalising before a
-    backlog is applied would freeze stale predictions. The first sweep after a start looks at
-    every prediction; later ones start LOOKBACK before the previous cutoff (finalise.py).
+    Caught up means no message is waiting in the assigned partitions (lag 0, from cached
+    watermarks): finalising while newer updates are unread would freeze older predictions.
+    The first sweep after a start looks from LOOKBACK before the newest stop event (all
+    predictions if there is none); later ones from LOOKBACK before the previous cutoff.
     """
 
     def __init__(
@@ -202,16 +204,15 @@ class Finaliser:
         *,
         grace_s: int,
         fresh_s: int,
-        max_lag: int,
         interval_s: float = 60.0,
         housekeeping_s: float = 3600.0,
     ) -> None:
         """Set the thresholds; the first sweep is due at once, housekeeping after it."""
         self.grace_s = grace_s
         self.fresh_s = fresh_s
-        self.max_lag = max_lag
         self.interval_s = interval_s
         self.housekeeping_s = housekeeping_s
+        self.started = False
         self.lower: datetime | None = None
         self.next_sweep = 0.0
         self.next_housekeeping = 0.0
@@ -222,19 +223,33 @@ class Finaliser:
 
     def tick(self, conn: Connection, lag: int | None, now: float) -> None:
         """Sweep if caught up (else retry in 10 s), then housekeep if due and nothing is left."""
-        if lag is None or lag >= self.max_lag:
-            self.next_sweep = now + 10
-            log.info("sweep postponed", extra={"fields": {"lag": lag}})
+        if lag != 0:
+            self.postpone(now, {"lag": lag})
             return
-        result = sweep(conn, lower=self.lower, grace_s=self.grace_s, fresh_s=self.fresh_s)
+        if not self.started:
+            self.lower = resume_lower(conn, self.grace_s)
+            self.started = True
+        try:
+            result = sweep(conn, lower=self.lower, grace_s=self.grace_s, fresh_s=self.fresh_s)
+        except LockNotAvailable as exc:
+            # A partition couldn't be created behind a long reader; nothing was finalised.
+            self.postpone(now, {"lock_not_available": str(exc).strip()})
+            return
         self.lower = result.next_lower
         # A full sweep left due stops behind: run again after the next batch.
         self.next_sweep = now if result.full else now + self.interval_s
         level = logging.WARNING if result.full else logging.INFO
         log.log(level, "sweep", extra={"fields": {**result.log_fields(), "lag": lag}})
         if not result.full and now >= self.next_housekeeping:
-            log.info("housekeeping", extra={"fields": housekeep(conn)})
-            self.next_housekeeping = now + self.housekeeping_s
+            fields = housekeep(conn)
+            log.info("housekeeping", extra={"fields": fields})
+            # Old rows left over (first run after a deploy): carry on after the next sweep.
+            self.next_housekeeping = now if not fields["done"] else now + self.housekeeping_s
+
+    def postpone(self, now: float, fields: dict[str, Any]) -> None:
+        """Retry the sweep in 10 s and log why."""
+        self.next_sweep = now + 10
+        log.info("sweep postponed", extra={"fields": fields})
 
 
 def run(
@@ -352,7 +367,6 @@ def main() -> int:
                     finaliser=Finaliser(
                         grace_s=settings.finalise_grace_s,
                         fresh_s=settings.fresh_prediction_s,
-                        max_lag=settings.batch_max_messages,
                     ),
                 )
             finally:
