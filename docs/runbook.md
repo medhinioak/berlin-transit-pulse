@@ -111,9 +111,12 @@ AWS_PROFILE=btp deploy/release/ssm-run.sh \
   deploy/release/check-uptime.sh
 ```
 
-Each deploy pauses polling for a minute or two, so a gap at a deploy time is expected; compare
-with `gh run list -w release.yml`. The poll section covers only what Docker's log rotation
-kept, and it prints that span. Record other gaps and their causes in
+Gaps count only successful polls (200 or 304) and include the window's edges, so a feed
+returning errors or collection that stopped before the check shows up. Each deploy recreates
+the ingest container and drops its logs, so the poll section starts at the last deploy; the S3
+section covers the whole window. A deploy pauses polling for a minute or two, so a gap at a
+deploy time is expected; compare with `gh run list -w release.yml`. The script ends with "all
+checks passed", or exits 1 after printing `CHECK FAILED` for each failing section. Record other gaps and their causes in
 [`troubleshooting.md`](troubleshooting.md).
 
 ## Restart one service
