@@ -137,7 +137,8 @@ newest stop event of the last few service days (a backward scan of one partition
 at every prediction if there is none (the first deploy).
 
 **Only when caught up.** A sweep runs only when no message is waiting in the assigned
-partitions (lag 0, from cached watermarks). Otherwise it is postponed by 10 s and logged as
+partitions (lag 0, from cached watermarks; a partition nothing was consumed from yet counts
+from the group's committed offset, or its low watermark for a new group). Otherwise it is postponed by 10 s and logged as
 `sweep postponed`: finalising while newer updates are unread would freeze older predictions.
 If a sweep hits its 10,000-row limit (after a restart or an outage), the next one runs right
 after the following batch.
@@ -194,7 +195,6 @@ shares on fixtures.
 ## Not done yet
 
 - Matching stop events to the schedule (scheduled times, Berlin filter): in `marts` (#29).
-- The full edge-case test suite for finalisation (#23).
 - Resolving stop_id-only updates and missing `start_date`.
 - Exporting `stop_events` to Parquet and dropping old partitions (M4).
 
@@ -216,3 +216,9 @@ corrected time, a restart resumes from the newest event, a reader blocking parti
 makes the sweep give up within the lock timeout, new partitions are readable by
 `btp_metrics_jobs`, and housekeeping deletes only old service days, in limited runs. They leave empty
 partitions for the days they used.
+
+The edge cases of [`docs/testing.md`](../../docs/testing.md#edge-cases-23) are
+`tests/test_edge_cases.py` (pure: stale, cancelled, skipped, added, after midnight, DST,
+skipped messages, unknown stop_ids) and the `test_caseNN_…` integration tests (late update
+after finalisation, vanished trip, crash with sweeps running). Synthetic messages come from
+`tests/processor_builders.py`.

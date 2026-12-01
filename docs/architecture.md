@@ -65,7 +65,7 @@ proof of concept differ only in their Terraform.
 | Service | Owns | Reads from → writes to | Status |
 | --- | --- | --- | --- |
 | [`ingest`](../services/ingest/README.md) | Polling, diffing, raw snapshots | VBB feed → Kafka `trip-updates`; S3 | **Built** (#6, #7, #19): poll, validate, diff, publish; raw snapshot to S3 every 5 min |
-| [`stop-event-processor`](../services/stop-event-processor/README.md) | Turning predictions into finalised stop events | Kafka → Postgres `events` | **Skeleton built** (#8): latest prediction per trip and stop, idempotent. Finalisation with a grace window: planned M3 (#22, #23) |
+| [`stop-event-processor`](../services/stop-event-processor/README.md) | Turning predictions into finalised stop events | Kafka → Postgres `events` | **Built** (#8, #22, #23): latest prediction per trip and stop, idempotent; finalised stop events every minute after a grace window (ADR-0004); edge cases tested ([testing](testing.md#edge-cases-23)) |
 | [`schedule`](../services/schedule/README.md) | Static GTFS import, versions, Berlin and mode flags | VBB static zip → Postgres `schedule` | **Built** (#5, #24): versioned import with atomic swap; daily refresh, staging before the start date, activation on the eve, version per service day, pruning, zip backup |
 | [`metrics-jobs`](../services/metrics-jobs/README.md) | Metric models, data-quality checks, Parquet export | Postgres `events`, `schedule` → Postgres `marts`; S3 | **Started** (#9): two plain SQL views. Data quality M3 (#25), metrics M3 (#29), dbt M4 (#32), Parquet M4 (#34) |
 | [`metrics-api`](../services/metrics-api/README.md) | Read-only HTTP API for the UI | Postgres `marts` (read-only role) | **Built** (#9): `/health`, `/v1/now/by-mode`. History endpoints: planned M4 (#35) |
@@ -149,7 +149,7 @@ Cancellations arrive as updates with `schedule_relationship: CANCELED` and are n
 a trip disappearing from the feed; a trip leaving the feed finalises nothing early. Sweeps run
 only while the consumer is caught up, so a backlog is applied before anything is finalised. Predictions and trip states older than 3 service days
 are deleted hourly; stop events are kept until the Parquet export (M4). Scheduled times are
-joined later, in `marts` (#29). Edge-case tests: #23.
+joined later, in `marts` (#29). Edge-case tests: [testing](testing.md#edge-cases-23) (#23).
 
 ### Matching realtime to the schedule
 

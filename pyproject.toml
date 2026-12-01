@@ -41,7 +41,8 @@ implicit_reexport = true
 [tool.pytest.ini_options]
 testpaths = ["services", "libs", "scripts"]
 # scripts/ holds standalone tools (no package); their tests import them by module name.
-pythonpath = ["scripts"]
+# Each service's test builders likewise (named per service, so they can't shadow each other).
+pythonpath = ["scripts", "services/ingest/tests", "services/stop-event-processor/tests"]
 # importlib mode: every package has its own tests/test_smoke.py.
 addopts = "-m 'not integration' --import-mode=importlib"
 markers = [
