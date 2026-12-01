@@ -39,7 +39,9 @@ Keep this list true to the Makefile (`make help` lists every target).
   BTP_FEED_CONTACT; see fixtures/README.md and Rules)
 - Deploy: automatic after CI passes on main (.github/workflows/release.yml: arm64 images to GHCR,
   SSM deploy, page to S3, smoke test). Redeploy or roll back: gh workflow run release.yml
-  [-f sha=<sha on main>]. Server shell, logs, timers, 13 Dec check: docs/runbook.md
+  [-f sha=<sha on main>]. Server shell, logs, timers, 13 Dec check: docs/runbook.md.
+  48 h unattended-collection report: deploy/release/ssm-run.sh <instance-id> 300
+  deploy/release/check-uptime.sh (maintainer, AWS_PROFILE=btp)
 - Terraform: make tf-validate STACK=bootstrap (no credentials; init -backend=false, fmt, validate).
   make tf-plan STACK=… is for the maintainer. Never apply from here (deploy/terraform/README.md)
 - GitHub: use the gh CLI for issues, PRs and CI
@@ -152,3 +154,19 @@ Keep this list true to the Makefile (`make help` lists every target).
   heap at about 384–512 MB, and check memory after adding anything to compose. Limits and the
   budget rule (expected peaks plus OS fit in RAM; limits only contain a runaway): ADR-0022,
   deploy/compose/README.md.
+- On the server, compose needs `-p btp-live --env-file /opt/btp/.env -f compose.yaml
+  -f compose.release.yaml` (the runbook's `dc`). The server never builds images: no `dc build`,
+  and `dc up` only with `--no-build`. There is no SSH; everything goes through SSM.
+- Disk, not memory, limits the server: +0.44 GB a day (mostly events.stop_predictions, no
+  retention yet), the 30 GB volume fills around 2027-01-18 (ADR-0022). Replacing the instance
+  loses all Postgres and Kafka data until backups exist (#28).
+- The instance role can write and list S3 raw/ and backups/, never read or delete. Listing
+  needs the trailing slash (`s3://…/raw/`), and writes to backups/ need
+  `aws s3api put-object --if-none-match '*'` (deploy/terraform/release/README.md).
+- Each deploy pauses collection for a minute or two, and every merge to main deploys. Docker
+  keeps only 3 × 10 MB of logs per container.
+- The deploy role trusts GitHub's immutable OIDC subject (`repo:owner@id/repo@id:…`), not the
+  plain repo name (docs/troubleshooting.md).
+- main's ruleset allows only squash merges and requires the branch to be up to date. Comment
+  `@dependabot rebase` on a stale Dependabot PR; Dependabot may close it and open a
+  replacement with more updates.
