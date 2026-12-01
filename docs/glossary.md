@@ -29,8 +29,10 @@ Terms used across the documentation and the code.
 | **Cancellation rate** | Share of scheduled trips cancelled |
 | **Headway** | The time between consecutive vehicles on a line |
 | **Headway regularity** | How evenly vehicles are spaced on a frequent line. The formula is fixed in planned ADR-0005 |
-| **Observed stop event** | The last prediction made before a stop's scheduled time, finalised after a grace window (planned ADR-0004). It is not a measured arrival |
-| **Grace window** | The wait after a stop time before its stop event is finalised, so late updates can still arrive |
+| **Observed stop event** | A stop's latest predicted time when it is finalised, a grace window after that time. One insert-only row in `events.stop_events` ([ADR-0004](adr/0004-define-an-observed-stop-event.md)). It is not a measured arrival |
+| **Grace window** | The wait after a stop time before its stop event is finalised, so late updates can still arrive. 10 minutes |
+| **Prediction lead** | How long before the stop time its last prediction was sent (`observed_time − last_feed_ts`). Negative when the feed reported the time after the stop |
+| **Stale prediction** | A stop event whose last prediction was sent more than 2 minutes before the stop time: the feed stopped updating it, so the time is a forecast, not a report. Flagged `quality = stale`, not dropped |
 | **Coverage** | The share of expected data actually received for an hour and mode. Hours below a threshold are shown as gaps |
 | **Live indicator** | A "right now" figure such as the current delay by mode. It is not a reliability metric |
 

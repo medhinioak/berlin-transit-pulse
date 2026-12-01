@@ -83,9 +83,9 @@ ADR is planned, the row says which; accepted ADRs are linked.
 | --- | --- | --- | --- |
 | **Ingestion** | Python poller (`httpx`) every 30 s with gzip, ETag and a User-Agent with contact details. Diffs each snapshot against the previous one and publishes only changed trips. Raw snapshot to S3 every 5 minutes, in a background thread ([ADR-0008](adr/0008-keep-a-raw-snapshot-every-5-minutes-for-14-days.md)). *Planned ADR-0003* | Publishing every stop update (about 206,000 per poll); a Lambda poller | Diffing cuts Kafka traffic to a few thousand messages per poll. One process is one point of failure; the container restart policy restarts it, and a restart republishes every trip as `new` |
 | **Streaming** | Apache Kafka in KRaft mode (no ZooKeeper), single broker, heap about 384–512 MB. Topic `trip-updates` keyed by trip ID and service date, 6 partitions, 24 h retention ([contract](../schemas/trip-updates.md)). *Planned ADR-0002* | MSK (about $67+ per month); Redpanda (memory-hungry); NATS JetStream; Redis Streams | A widely used log: consumers can be replayed and added independently. No replication; a production version would need it |
-| **Stream processing** | Python consumer (`confluent-kafka`) that turns predictions into observed stop events: keeps the latest prediction per (trip, stop) and finalises it once the stop time plus a grace window has passed. Idempotent upserts. *Planned ADR-0004* | Flink, Spark Structured Streaming, Faust, Bytewax | Plain Python is easy to test with recorded feeds. No exactly-once guarantee, so correctness comes from idempotent keys |
+| **Stream processing** | Python consumer (`confluent-kafka`) that turns predictions into observed stop events: keeps the latest prediction per (trip, stop) and finalises it once the stop time plus a grace window has passed. Idempotent upserts, insert-only stop events ([ADR-0004](adr/0004-define-an-observed-stop-event.md)) | Flink, Spark Structured Streaming, Faust, Bytewax | Plain Python is easy to test with recorded feeds. No exactly-once guarantee, so correctness comes from idempotent keys |
 | **Static schedule** | Import of VBB's static GTFS into a versioned Postgres schema, swapped atomically; daily refresh, staged activation and pruning. **Built** (#5, #24). [ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md), [ADR-0023](adr/0023-stage-record-and-prune-schedule-versions.md), [ADR-0017](adr/0017-define-berlin-and-mode-from-stop-ids-and-route-types.md) | Querying the zip on the fly; truncate and reload | About 1 GB of Postgres per kept version; two or three are kept |
-| **Hot storage** | Postgres 16 in Docker: stop events partitioned by day with 30 days of retention, aggregate tables, data-quality results. *Planned ADR-0006* | RDS (optional while credits last); DynamoDB (wrong fit for joins and aggregations); TimescaleDB | Cheapest and fully under the project's control. The project owns backups (nightly `pg_dump` to S3) |
+| **Hot storage** | Postgres 16 in Docker: stop events partitioned by day, kept until the Parquet export (M4) and 30 days after it, aggregate tables, data-quality results. *Planned ADR-0006* | RDS (optional while credits last); DynamoDB (wrong fit for joins and aggregations); TimescaleDB | Cheapest and fully under the project's control. The project owns backups (nightly `pg_dump` to S3) |
 | **History** | Nightly export of finalised stop events to Parquet in S3, partitioned by date and mode; DuckDB for analysis and charts. *Planned ADR-0007* | Iceberg, Athena, Redshift | Cheap and portable, and it is the archive that survives a shutdown. No ACID table format, which is fine for append-only daily files |
 | **Transformation** | `dbt-core` with `dbt-postgres` for hourly and daily aggregates, with dbt tests (M4). Plain SQL views until then | Hand-written SQL scripts; Spark | Modelling and testing discipline at low cost. One more tool to maintain. Falls back to plain SQL if the schedule slips ([cut list](plan.md#cut-list)) |
 | **Orchestration** | systemd timers on the host: dbt runs, Parquet export, GTFS refresh, backups. [ADR-0011](adr/0011-orchestrate-batch-jobs-with-systemd-timers-on-the-host.md); **Built** for the GTFS refresh (#24) | Airflow, Dagster, Step Functions | Fits in 2 GB and is easy to explain. No UI: job status is visible through metrics and alarms |
@@ -115,7 +115,7 @@ One database, `btp`, with one schema and one role per writing service. Created b
 | Schema | Role | Content | Written by |
 | --- | --- | --- | --- |
 | `schedule` | `btp_schedule` | Every imported static GTFS version; consumers read the `schedule.v_*` views of the active version | schedule |
-| `events` | `btp_processor` | `trip_state`, `stop_predictions`; later finalised stop events | stop-event-processor |
+| `events` | `btp_processor` | `trip_state`, `stop_predictions` (3 service days), `stop_events` (finalised, daily partitions, kept) | stop-event-processor |
 | `marts` | `btp_metrics_jobs` | Views and later dbt models; read by the API | metrics-jobs |
 
 `btp_metrics_jobs` can also read `events` and `schedule`. `btp_api` reads only `marts`. ingest
@@ -140,13 +140,17 @@ Terraform state lives in its own bucket (#13).
 
 ### From prediction to observed stop event (M3)
 
-The feed carries predictions. The processor already keeps the latest prediction for each
-(trip, service date, stop sequence). In M3 it finalises a stop event once the stop time plus a
-grace window has passed, using the last prediction before the stop time as the "observed"
-time. Cancellations arrive as updates with `schedule_relationship: CANCELED` and are not the
-same as a trip disappearing from the feed. The grace window length, and how late and duplicate
-updates are handled, are decided in planned ADR-0004 and covered by edge-case tests (#23):
-duplicates, late updates, vanished trips, trips after midnight, daylight-saving changes.
+**Built** (#22, [ADR-0004](adr/0004-define-an-observed-stop-event.md)). The feed carries
+predictions. The processor keeps the latest prediction for each (trip, service date, stop
+sequence) and, every minute between consumer batches, finalises the stops whose predicted time
+(departure, else arrival) is more than 10 minutes past. Each becomes one insert-only row in `events.stop_events`, daily-partitioned by service
+date, with its status (`observed`, `cancelled`, `skipped`, `no_data`) and a quality flag:
+`stale` when the last prediction was made more than 2 minutes before the stop time.
+Cancellations arrive as updates with `schedule_relationship: CANCELED` and are not the same as
+a trip disappearing from the feed; a trip leaving the feed finalises nothing early. Sweeps run
+only while the consumer is caught up, so a backlog is applied before anything is finalised. Predictions and trip states older than 3 service days
+are deleted hourly; stop events are kept until the Parquet export (M4). Scheduled times are
+joined later, in `marts` (#29). Edge-case tests: #23.
 
 ### Matching realtime to the schedule
 
@@ -182,7 +186,7 @@ The same container images run on all of these.
 | Target | Runs on | Lifecycle | Cost |
 | --- | --- | --- | --- |
 | **Local** | `docker compose` on a developer machine; fixtures replace the live feed | Any time | none |
-| **Release** | `docker compose` on one EC2 t4g.small (2 vCPU, 2 GB RAM, arm64), Terraform in `deploy/terraform/release` | Live from M2 | about $19.60 per month ([cost](cost.md)) |
+| **Release** | `docker compose` on one EC2 t4g.small (2 vCPU, 2 GB RAM, arm64), Terraform in `deploy/terraform/release` | Live from M2 | about $19.90 per month ([cost](cost.md)) |
 | **Microservices proof of concept** | ECS Fargate (one service per container), MSK Serverless, RDS Postgres, an Application Load Balancer, public subnets and no NAT gateway; `deploy/terraform/aws-microservices` | `terraform apply`, run a few hours against the live feed, capture screenshots and metrics, `terraform destroy` | about $1 per hour, $4–6 per run (estimate) |
 | **Kubernetes reference** | Helm chart tested on a local `kind` cluster in CI; EKS Terraform module checked with `terraform plan` only | Never deployed | $0 |
 
@@ -217,8 +221,10 @@ live-mode readings on the server (#20, 2026-11-24 to 2026-11-30).
   OOM kills, and the CPU credit balance stayed at its maximum.
 - **A new service** brings its measured peak and a limit by ADR-0022's rules. A one-shot
   timer job must fit in 490 MiB while it runs.
-- **Disk, not memory, is the constraint:** +0.44 GB a day, full around 2027-01-18 at that
-  rate, until `stop_predictions` retention lands (M3).
+- **Disk, not memory, is the constraint:** +0.44 GB a day of predictions before #22; with #22,
+  predictions keep 3 days and stop events add ~0.37 GB a day until the M4 export. The volume is
+  grown to 40 GB, which lasts to about 2027-02-10
+  ([ADR-0024](adr/0024-grow-the-release-root-volume-to-40-gb.md)).
 
 ## Data quality
 
@@ -330,7 +336,6 @@ These are accepted for v1 and documented here so a reviewer does not have to fin
 - Dead-letter topic for messages that cannot be processed.
 - Whether the schedule service announces new versions on a Kafka topic (the original plan had
   it; no such topic exists).
-- Length of the stop-event grace window (planned ADR-0004).
 - Secrets mechanism on the release host.
 - The coverage threshold below which an hour is shown as a gap (planned ADR-0010).
 

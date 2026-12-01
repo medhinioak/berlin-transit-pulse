@@ -231,6 +231,34 @@ download or import does fail, `schedule-import` keeps the active version and exi
 warning "schedule-import failed". Check the reason with `dc logs schedule-import`. Only a server
 with no active version at all (a new instance) fails the deploy at this step.
 
+## Grow the root volume
+
+The root volume holds Postgres and Kafka. What grows: `events.stop_events`, about 0.37 GB a day
+until the M4 Parquet export, once #22 is deployed (`stop_predictions` then keeps 3 service days);
+before that, `events.stop_predictions`, about 0.44 GB a day (ADR-0022). Sizes per table:
+`\dt+ events.*` in [psql](#database). Check free space with `df -h /`
+([ADR-0024](adr/0024-grow-the-release-root-volume-to-40-gb.md)). To grow it:
+
+1. Raise `volume_size` in `deploy/terraform/release/ec2.tf` in a pull request that states the
+   monthly cost change ([cost](cost.md)). The plan must say `~ update in-place` on
+   `aws_instance.server`, not `must be replaced`. A maintainer applies after the merge.
+2. Wait until the modification is `optimizing` or `completed` (minutes):
+   `AWS_PROFILE=btp aws ec2 describe-volumes-modifications --filters Name=volume-id,Values=<vol-id> --query 'VolumesModifications[].ModificationState'`
+   (`<vol-id>`: `AWS_PROFILE=btp aws ec2 describe-instances --instance-ids <instance-id> --query 'Reservations[].Instances[].BlockDeviceMappings[].Ebs.VolumeId' --output text`).
+3. In a [shell on the server](#open-a-shell-on-the-server) (`sudo -i`), grow the partition
+   and the XFS filesystem. Both work online; nothing is restarted:
+
+   ```bash
+   lsblk                         # nvme0n1 shows the new size, nvme0n1p1 the old one
+   growpart /dev/nvme0n1 1
+   xfs_growfs -d /
+   df -h /                       # the new size
+   ```
+
+EBS allows up to four modifications per volume in a rolling 24 hours, each after the previous
+one completed (since January 2026; a `VolumeModificationRateExceeded` error says how long to
+wait). A volume can't be shrunk.
+
 ## If the instance is replaced
 
 Postgres and Kafka live on the instance's root volume, which is deleted with it. Until nightly

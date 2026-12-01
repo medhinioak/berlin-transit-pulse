@@ -9,6 +9,7 @@ when to write one: [`../process.md`](../process.md#writing-an-adr).
 
 | ADR | Decision | Status |
 | --- | --- | --- |
+| [0004](0004-define-an-observed-stop-event.md) | Define an observed stop event as the latest prediction, finalised after a grace window | Proposed |
 | [0008](0008-keep-a-raw-snapshot-every-5-minutes-for-14-days.md) | Keep a raw snapshot every 5 minutes for 14 days, not every poll | Accepted |
 | [0009](0009-version-static-gtfs-and-swap-atomically.md) | Version the static GTFS and swap versions atomically | Accepted |
 | [0011](0011-orchestrate-batch-jobs-with-systemd-timers-on-the-host.md) | Orchestrate batch jobs with systemd timers on the host | Accepted |
@@ -20,19 +21,19 @@ when to write one: [`../process.md`](../process.md#writing-an-adr).
 | [0021](0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md) | Serve the site through CloudFront with an S3 origin and a CloudFront-only EC2 origin | Accepted |
 | [0022](0022-size-the-release-server-from-measured-memory.md) | Size the release server from measured memory | Accepted |
 | [0023](0023-stage-record-and-prune-schedule-versions.md) | Stage, record and prune schedule versions (extends 0009) | Accepted |
+| [0024](0024-grow-the-release-root-volume-to-40-gb.md) | Grow the release root volume to 40 GB (extends 0020) | Accepted |
 
 ## Planned
 
-Sixteen ADRs were planned up front (numbers 1–16; 8, 9, 11 and 12 are now written). Until each one is
+Sixteen ADRs were planned up front (numbers 1–16; 4, 8, 9, 11 and 12 are now written). Until each one is
 written, the decision is already made and its rationale is in the document listed here. ADRs 1–5
-are written in M3 (#30) and 6–13 by M5 (#44); 12 came early, with the deploy in M2 (#18), 8 with the raw snapshots in M2 (#19), and 11 with the schedule refresh in M3 (#24). ADRs 14–16 wait until the proof of concept is built.
+are written in M3 (#30) and 6–13 by M5 (#44); 12 came early, with the deploy in M2 (#18), 8 with the raw snapshots in M2 (#19), 11 with the schedule refresh in M3 (#24), and 4 with stop-event finalisation (#22). ADRs 14–16 wait until the proof of concept is built.
 
 | ADR | Decision | Rationale today | Written |
 | --- | --- | --- | --- |
 | 0001 | Use VBB's official GTFS-RT feed as the only realtime source (not the DELFI national feed or the unofficial wrappers) | [Data sources](../data-sources.md#sources) | M3 |
 | 0002 | Run a single-broker Kafka (KRaft) on the same host, and what production would need instead | [Technology choices](../architecture.md#technology-choices), [Known limitations](../architecture.md#known-limitations) | M3 |
 | 0003 | Publish changed trips, not full snapshots: event shape, keys, partitions, retention | [Topic contract](../../schemas/trip-updates.md), [Technology choices](../architecture.md#technology-choices) | M3 |
-| 0004 | Define an observed stop event as the last prediction before the stop time, finalised after a grace window | [Architecture](../architecture.md#from-prediction-to-observed-stop-event-m3) | M3 |
 | 0005 | Metric definitions: on-time windows per operator, delay percentiles, cancellation rate, headway regularity | [Spec](../spec.md#version-1-scope), [Data sources](../data-sources.md#official-punctuality-definitions) | M3 |
 | 0006 | Self-host Postgres on the server (RDS, TimescaleDB and DynamoDB rejected) | [Technology choices](../architecture.md#technology-choices), [Cost](../cost.md#credits-and-the-free-plan) | M5 |
 | 0007 | Keep history as Parquet on S3, queried with DuckDB (Iceberg, Athena and Redshift rejected) | [Technology choices](../architecture.md#technology-choices) | M5 |

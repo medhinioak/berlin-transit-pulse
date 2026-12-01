@@ -15,10 +15,11 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import errors
 
+from btp_common.fixtures import fixture_as_of
 from btp_metrics_api import app as app_module
 from btp_metrics_api import queries
 from btp_metrics_api.models import schedule_mismatch
-from btp_metrics_api.settings import ApiSettings, fixture_as_of, fixture_trip_ids
+from btp_metrics_api.settings import ApiSettings, fixture_trip_ids
 
 pytestmark = pytest.mark.integration
 
