@@ -220,10 +220,14 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
       - name: Upload the page
         run: |
-          # Assets first, index.html last, so the new page never refers to a missing file.
-          # Excluded paths are neither uploaded nor deleted.
+          # Assets first, then the other pages, index.html last, so a new page never refers
+          # to a missing file. Excluded paths are neither uploaded nor deleted by the sync.
           aws s3 sync web/ "s3://$WEB_BUCKET/" --delete --no-progress \
-            --exclude '*.md' --exclude index.html --cache-control 'public, max-age=300'
+            --exclude '*.md' --exclude '*.html' --cache-control 'public, max-age=300'
+          for page in web/*.html; do
+            [ "$page" = web/index.html ] && continue
+            aws s3 cp "$page" "s3://$WEB_BUCKET/${page#web/}" --no-progress --cache-control no-cache
+          done
           aws s3 cp web/index.html "s3://$WEB_BUCKET/index.html" --no-progress \
             --cache-control no-cache
       - name: Invalidate CloudFront

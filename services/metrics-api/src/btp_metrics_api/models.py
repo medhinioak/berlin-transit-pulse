@@ -6,6 +6,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 ATTRIBUTION = "Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH, CC-BY 4.0"
+# The checks run every 5 minutes; three missed runs make the status itself a failure.
+RESULTS_MAX_AGE_S = 15 * 60
 
 
 class ModeNow(BaseModel):
@@ -31,6 +33,36 @@ class NowByModeResponse(BaseModel):
     modes: list[ModeNow]
 
 
+Status = Literal["ok", "warn", "fail"]
+
+
+class CheckResult(BaseModel):
+    """One data-quality result: a check, for all data or one scope (e.g. a mode)."""
+
+    check: str = Field(description="freshness, volume, match_rate, delay_plausibility, coverage")
+    scope: str = Field(description="'all', or 'mode:<mode>' for coverage")
+    status: Status
+    value: float | None = Field(description="the measured value; null if nothing to measure")
+    threshold: float | None = Field(description="the fail limit")
+    details: dict[str, Any] = Field(
+        description="direction ('above' or 'below'), warn and fail limits, unit, and the counts "
+        "behind the value; 'error' if the check couldn't run"
+    )
+
+
+class StatusResponse(BaseModel):
+    """GET /v1/status: the latest data-quality results (ADR-0010)."""
+
+    status: Status | Literal["unknown"] = Field(
+        description="the worst check status; fail if the checks haven't run for "
+        f"{RESULTS_MAX_AGE_S // 60} minutes; unknown if they never ran"
+    )
+    reason: str | None = Field(default=None, description="why the status is fail or unknown")
+    as_of: datetime | None = Field(description="the reference time of the latest run")
+    attribution: str = ATTRIBUTION
+    checks: list[CheckResult]
+
+
 class Health(BaseModel):
     """GET /health: whether the database answers and the feed data is fresh."""
 
@@ -48,6 +80,38 @@ def shape_now_by_mode(
     if as_of is None:
         as_of = modes[0].computed_at if modes else now
     return NowByModeResponse(as_of=as_of, modes=modes)
+
+
+def shape_status(
+    rows: list[dict[str, Any]], as_of: datetime | None, now: datetime
+) -> StatusResponse:
+    """Build the status from the latest run; as_of is the pinned reference time, if any."""
+    if not rows:
+        return StatusResponse(
+            status="unknown", reason="the checks have not run yet", as_of=None, checks=[]
+        )
+    run_at: datetime = rows[0]["run_at"]
+    checks = [
+        CheckResult(
+            check=r["check_name"],
+            scope=r["scope"],
+            status=r["status"],
+            value=r["value"],
+            threshold=r["threshold"],
+            details=r["details"],
+        )
+        for r in rows
+    ]
+    age = ((as_of or now) - run_at).total_seconds()
+    if age > RESULTS_MAX_AGE_S:
+        return StatusResponse(
+            status="fail",
+            reason=f"the checks last ran {age / 60:.0f} minutes ago",
+            as_of=run_at,
+            checks=checks,
+        )
+    worst = max(checks, key=lambda c: ("ok", "warn", "fail").index(c.status)).status
+    return StatusResponse(status=worst, as_of=run_at, checks=checks)
 
 
 # A feed header slightly ahead of our clock is normal; much further is bad data or test rows.

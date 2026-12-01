@@ -59,6 +59,8 @@ services:
     pull_policy: always
     build: !reset null
     image: ghcr.io/medhinioak/btp-metrics-jobs:${BTP_IMAGE_TAG:?set BTP_IMAGE_TAG to the git SHA to deploy}
+    environment:
+      BTP_FEED_MODE: live
 
   metrics-api:
     pull_policy: always

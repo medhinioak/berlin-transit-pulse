@@ -1,0 +1,11 @@
+# Every 5 minutes, 30 s past (the processor's finalisation sweeps run every 60 s). A missed
+# run isn't repeated: the next one measures the present. Installed by deploy/release/deploy.sh.
+[Unit]
+Description=btp: data-quality checks every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5:30
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

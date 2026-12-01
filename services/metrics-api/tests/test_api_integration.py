@@ -5,6 +5,7 @@ passwords with BTP_PG_API_PASSWORD and BTP_PG_SUPERUSER_PASSWORD.
 """
 
 import os
+import subprocess
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -187,3 +188,67 @@ def test_fixture_data_served_after_timetable_change(monkeypatch: pytest.MonkeyPa
     running = {m["mode"] for m in body["modes"] if m["running_trips"] > 0}
     assert {"bus", "tram"} <= running, body
     assert datetime.fromisoformat(body["as_of"]) == fixture_as_of(FIXTURE_SET)
+
+
+def dq_run(as_of: str | None = None) -> None:
+    """Run the data-quality checks once, as the server's timer does (btp-metrics-jobs CLI)."""
+    env = os.environ | {"BTP_FEED_MODE": "fixtures", "BTP_FIXTURE_SET": FIXTURE_SET}
+    env["BTP_AS_OF"] = as_of or ""
+    done = subprocess.run(
+        ["btp-metrics-jobs", "dq-run"], env=env, capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def wait_for_status(checks: set[str], timeout_s: float = 60) -> httpx.Response:
+    """Run the checks until /v1/status has every given check (the processor may still be busy)."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        dq_run()
+        response = httpx.get(f"{API}/v1/status", timeout=10)
+        if checks <= {c["check"] for c in response.json()["checks"]}:
+            return response
+        if time.monotonic() > deadline:
+            return response
+        time.sleep(2)
+
+
+@pytest.mark.usefixtures("schedule_matches_fixtures")
+def test_status_returns_every_check() -> None:
+    """Every check has a result from the fixture data, at the recording time, attributed."""
+    checks = {"freshness", "volume", "match_rate", "delay_plausibility", "coverage"}
+    response = wait_for_status(checks)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=30"
+    body = response.json()
+    assert {c["check"] for c in body["checks"]} == checks
+    assert datetime.fromisoformat(body["as_of"]) == fixture_as_of(FIXTURE_SET)
+    assert "CC-BY 4.0" in body["attribution"]
+    by_check = {c["check"]: c for c in body["checks"]}
+    # The replay is running and its trips are in the mini GTFS.
+    assert by_check["freshness"]["status"] == "ok"
+    assert by_check["match_rate"]["value"] == 1.0
+    for c in body["checks"]:
+        assert {"direction", "warn", "fail"} <= c["details"].keys(), c
+
+
+def test_stale_reference_time_fails_freshness() -> None:
+    """With "now" far past the newest feed time, freshness and the overall status fail."""
+    stale = "2099-01-01T00:00:00+00:00"
+    jobs = connect(
+        "btp_metrics_jobs", os.environ.get("BTP_PG_METRICS_JOBS_PASSWORD", "dev_metrics_jobs")
+    )
+    try:
+        dq_run(stale)
+        body = httpx.get(f"{API}/v1/status", timeout=10).json()
+        assert body["as_of"] == stale.replace("+00:00", "Z")
+        freshness = next(c for c in body["checks"] if c["check"] == "freshness")
+        assert freshness["status"] == "fail"
+        assert freshness["value"] > 300
+        assert body["status"] == "fail"
+    finally:
+        with jobs:
+            jobs.execute("DELETE FROM marts.dq_results WHERE run_at >= '2099-01-01'")
+            jobs.execute("DELETE FROM marts.coverage_hourly WHERE hour_start >= '2099-01-01'")
+        # The 2099 run pruned the stack's older results; put the current ones back.
+        dq_run()

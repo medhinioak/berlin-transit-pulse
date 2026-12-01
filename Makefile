@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help install test test-integration lint fmt typecheck up down logs ps kafka-topics psql \
-	fixtures tf-check-stack tf-validate tf-plan
+	dq-run fixtures tf-check-stack tf-validate tf-plan
 
 # Each data mode is its own compose project with its own volumes (#75), so a mode never sees
 # the other's schedule versions: `make up` is btp-fixtures, `BTP_FEED_MODE=live make up` is
@@ -83,6 +83,9 @@ kafka-topics: ## Describe all Kafka topics
 
 psql: ## Open psql as the Postgres superuser
 	$(COMPOSE) exec postgres psql -U postgres -d btp
+
+dq-run: ## Run the data-quality checks once (the server runs them every 5 min; needs make up)
+	$(COMPOSE) run --rm --no-deps -T metrics-jobs-apply btp-metrics-jobs dq-run
 
 # Calls the live feed: at most one request per 10 s (default 30 s). Needs BTP_FEED_CONTACT.
 fixtures: ## Record a fixture set (LABEL=rush-hour|evening, COUNT=4), trim it, rebuild mini GTFS
