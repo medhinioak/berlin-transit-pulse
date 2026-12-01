@@ -97,6 +97,28 @@ free -m && docker stats --no-stream    # memory per container
 Docker keeps 3 × 10 MB of logs per container (cloud-init sets the rotation), so logs older than
 that are gone.
 
+## Check unattended collection
+
+[`deploy/release/check-uptime.sh`](../deploy/release/check-uptime.sh) reports on the last 48
+hours: container restarts and OOM flags, gaps between ingest polls over 5 minutes, raw
+snapshots in S3 (about 576 in 48 h) and gaps between them, how many `events.trip_state` rows
+were updated, the Kafka volume and its oldest segments, kernel OOM kills, memory and disk. It needn't be deployed; run it from your
+machine:
+
+```bash
+AWS_PROFILE=btp deploy/release/ssm-run.sh \
+  "$(terraform -chdir=deploy/terraform/release output -raw instance_id)" 300 \
+  deploy/release/check-uptime.sh
+```
+
+Gaps count only successful polls (200 or 304) and include the window's edges, so a feed
+returning errors or collection that stopped before the check shows up. Each deploy recreates
+the ingest container and drops its logs, so the poll section starts at the last deploy; the S3
+section covers the whole window. A deploy pauses polling for a minute or two, so a gap at a
+deploy time is expected; compare with `gh run list -w release.yml`. The script ends with "all
+checks passed", or exits 1 after printing `CHECK FAILED` for each failing section. Record other gaps and their causes in
+[`troubleshooting.md`](troubleshooting.md).
+
 ## Restart one service
 
 ```bash
