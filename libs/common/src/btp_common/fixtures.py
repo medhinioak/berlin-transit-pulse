@@ -2,6 +2,7 @@
 
 import gzip
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.transit.gtfs_realtime_pb2 import FeedMessage
@@ -37,6 +38,11 @@ def load_rt_fixture(label: str) -> list[FeedMessage]:
         feed.ParseFromString(gzip.decompress(path.read_bytes()))
         feeds.append(feed)
     return feeds
+
+
+def fixture_as_of(label: str) -> datetime:
+    """Return the header time of the last snapshot of a fixture set: when it was recorded."""
+    return datetime.fromtimestamp(load_rt_fixture(label)[-1].header.timestamp, tz=UTC)
 
 
 def mini_gtfs_dir() -> Path:

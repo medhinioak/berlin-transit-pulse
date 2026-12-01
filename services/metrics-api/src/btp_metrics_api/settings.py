@@ -1,12 +1,12 @@
 """Settings for metrics-api, read from BTP_* environment variables."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 
 from pydantic import AwareDatetime, Field, field_validator
 
 from btp_common.config import BaseServiceSettings
-from btp_common.fixtures import load_rt_fixture
+from btp_common.fixtures import fixture_as_of, load_rt_fixture
 
 
 class ApiSettings(BaseServiceSettings):
@@ -35,11 +35,6 @@ class ApiSettings(BaseServiceSettings):
     def _empty_is_unset(cls, value: object) -> object:
         """Treat BTP_AS_OF= (compose passes it through empty) as not set."""
         return None if isinstance(value, str) and not value.strip() else value
-
-
-def fixture_as_of(label: str) -> datetime:
-    """Return the header time of the last snapshot of a fixture set: when it was recorded."""
-    return datetime.fromtimestamp(load_rt_fixture(label)[-1].header.timestamp, tz=UTC)
 
 
 def fixture_trip_ids(label: str) -> frozenset[str]:
