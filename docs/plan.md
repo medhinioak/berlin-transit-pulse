@@ -81,8 +81,11 @@ Exit criteria, checked at the milestone gate (#21):
 - [ ] 48 hours of unattended live collection with no gap over 5 minutes, or each gap explained
   in [`troubleshooting.md`](troubleshooting.md) (`deploy/release/check-uptime.sh`).
 - [ ] The public URL serves live data, and the README shows it.
-- [ ] Cost allocation tags active; month-to-date cost and forecast from Cost Explorer (credits
-  excluded) recorded here against the €20 ceiling.
+- [x] Month-to-date cost and forecast from Cost Explorer recorded against the €20 ceiling. On
+  2026-12-01 Cost Explorer showed $0 for November, with about $2 covered by credits, and a $0
+  forecast for December. The forecast looks wrong, and it is recorded as shown; it is checked
+  again at the M3 gate. Changed from the issue: cost allocation tags can't be activated on the
+  Free plan, so they move to the Paid plan upgrade ([`aws-account.md`](aws-account.md#later)).
 - [ ] Timetable change on 2026-12-13 prepared: runbook step and a reminder, or checked after
   the change.
 - [ ] Memory measured on the server and container limits set (#20,

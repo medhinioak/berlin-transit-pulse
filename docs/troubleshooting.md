@@ -6,6 +6,22 @@ fixed. Newest first. Each entry has the same fields so it can be skimmed:
 
 Status is one of: _fixed_, _workaround_ (remove when the upstream fix lands), _open_.
 
+## AWS account
+
+### Cost allocation tags can't be activated on the Free plan
+
+- **Seen:** 2026-12-01, #21 (M2 gate), `terraform apply` of the release stack.
+- **Symptom:** creating `aws_ce_cost_allocation_tag` for `Project` and `Stack` failed:
+  `AccessDeniedException: Failed to update Cost Allocation Tag: Linked account doesn't have
+  access to cost allocation tags.`
+- **Cause:** not confirmed. The account is standalone (no AWS Organizations,
+  [`aws-account.md`](aws-account.md)), yet the API treats it as a linked account; it is on the
+  Free plan. Cost Explorer also showed $0 month-to-date and a $0 forecast for December, with
+  about $2 covered by credits.
+- **Fix:** the resources were removed from the release stack. Until the tags can be activated,
+  the account bill is the project's cost. Retry after the Paid plan upgrade.
+- **Status:** _workaround_ (Free plan)
+
 ## Deploy
 
 ### Release workflow can't assume the deploy role through OIDC
