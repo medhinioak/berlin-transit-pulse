@@ -157,8 +157,8 @@ Keep this list true to the Makefile (`make help` lists every target).
 - On the server, compose needs `-p btp-live --env-file /opt/btp/.env -f compose.yaml
   -f compose.release.yaml` (the runbook's `dc`). The server never builds images: no `dc build`,
   and `dc up` only with `--no-build`. There is no SSH; everything goes through SSM.
-- Disk, not memory, limits the server: +0.44 GB a day (mostly events.stop_predictions, no
-  retention yet), the 30 GB volume fills around 2027-01-18 (ADR-0022). Replacing the instance
+- Disk, not memory, limits the server: the 30 GB volume fills in about 7 weeks from 2026-11-30
+  (events.stop_predictions has no retention until #22; numbers in ADR-0022). Replacing the instance
   loses all Postgres and Kafka data until backups exist (#28).
 - The instance role can write and list S3 raw/ and backups/, never read or delete. Listing
   needs the trailing slash (`s3://…/raw/`), and writes to backups/ need

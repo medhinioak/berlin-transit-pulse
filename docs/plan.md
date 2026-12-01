@@ -83,14 +83,16 @@ Exit criteria, checked at the milestone gate (#21):
 - [x] The public URL serves live data, and the README shows it
   (<https://d2zw9mnfn5xyia.cloudfront.net>; page, `/api/health` and `/api/v1/now/by-mode`
   checked 2026-12-01).
-- [x] Month-to-date cost and forecast from Cost Explorer recorded against the €20 ceiling. On
-  2026-12-01 Cost Explorer showed $0 for November, with about $2 covered by credits, and a $0
-  forecast for December. The forecast looks wrong, and it is recorded as shown; it is checked
-  again at the M3 gate. Changed from the issue: cost allocation tags can't be activated on the
-  Free plan, so they move to the Paid plan upgrade ([`aws-account.md`](aws-account.md#later)).
+- [ ] Cost from Cost Explorer, credits excluded, compared with the cost model (about €17.80 a
+  month, [`cost.md`](cost.md)). Read by the maintainer on 2026-12-01: $0 net cost to date,
+  about $2 covered by credits, and a $0 forecast for December, which looks wrong. Still needed:
+  November's usage before credits, for the server's first week (from 2026-11-24), scaled to a
+  month. Changed from the issue: cost allocation tags can't be activated on the Free plan, so
+  they move to the Paid plan upgrade ([`aws-account.md`](aws-account.md#later)).
 - [x] Timetable change on 2026-12-13 prepared: the runbook step, the daily refresh and
   activation timers (#24, both ran with exit 0 on 2026-11-30/12-01), and a reminder for
-  2026-12-10. The active version (2026-11-27 to 2027-12-11) already covers the 13th.
+  2026-12-10. The active version (`d1ea1b96908b`, valid 2026-11-27 to 2027-12-11, from
+  `btp-schedule status` on the server on 2026-12-01) already covers the 13th.
 - [x] Memory measured on the server and container limits set (#20,
   [ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md)).
 - [x] Runbook covers deploy, roll back, restart, timers, the timetable change and shutdown

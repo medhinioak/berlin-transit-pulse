@@ -16,8 +16,9 @@ Status is one of: _fixed_, _workaround_ (remove when the upstream fix lands), _o
   access to cost allocation tags.`
 - **Cause:** not confirmed. The account is standalone (no AWS Organizations,
   [`aws-account.md`](aws-account.md)), yet the API treats it as a linked account; it is on the
-  Free plan. Cost Explorer also showed $0 month-to-date and a $0 forecast for December, with
-  about $2 covered by credits.
+  Free plan. Cost Explorer's figures on the same day looked incomplete too
+  ([plan, M2 exit criteria](plan.md#m2-collecting-247-in-aws-v02-target-2026-12-07)).
+  Not tried: activating the tags on the Billing console's "Cost allocation tags" page.
 - **Fix:** the resources were removed from the release stack. Until the tags can be activated,
   the account bill is the project's cost. Retry after the Paid plan upgrade.
 - **Status:** _workaround_ (Free plan)
