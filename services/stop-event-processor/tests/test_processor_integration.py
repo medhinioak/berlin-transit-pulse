@@ -14,7 +14,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
+import processor_builders as b
 import psycopg
 import pytest
 from confluent_kafka import Consumer as KafkaConsumer
@@ -25,7 +27,7 @@ from psycopg.errors import LockNotAvailable
 
 from btp_common.fixtures import load_rt_fixture
 from btp_processor import finalise
-from btp_processor.consumer import process, run
+from btp_processor.consumer import Finaliser, process, run
 from btp_processor.finalise import (
     LOOKBACK,
     housekeep,
@@ -316,6 +318,12 @@ class Harness:
     ) -> tuple[int, int]:
         """Delegate."""
         return self.inner.get_watermark_offsets(partition, timeout, cached)
+
+    def committed(
+        self, partitions: list[TopicPartition], timeout: float = -1
+    ) -> list[TopicPartition]:
+        """Delegate."""
+        return self.inner.committed(partitions, timeout)
 
     def is_set(self) -> bool:
         """Stop after 3 empty polls once messages were seen, or after 60 s."""
@@ -644,3 +652,239 @@ def test_housekeeping_stops_after_its_batches(
     finally:
         set_as_of(conn, None)
     assert table_digest(conn, old) == {"trip_state": (0, ""), "stop_predictions": (0, "")}
+
+
+# --- Edge cases (#23, docs/testing.md) ----------------------------------------------------
+
+# Synthetic trips (processor_builders) on a service day three days ahead, like SHIFT_DAYS:
+# the compose processor's "now" never reaches it. Housekeeping is never run with this "now":
+# it would delete the compose stack's rows of earlier days.
+EDGE_DAY = datetime.now(UTC).date() + timedelta(days=3)
+EDGE_DATE = EDGE_DAY.isoformat()
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def local(hour: int, minute: int = 0) -> datetime:
+    """Return hour:minute Europe/Berlin on EDGE_DAY."""
+    return datetime(EDGE_DAY.year, EDGE_DAY.month, EDGE_DAY.day, hour, minute, tzinfo=BERLIN)
+
+
+# Sweeps look only from EDGE_DAY's midnight: the day before is SHIFT_DAYS, whose fixture
+# trips the other finalisation tests finalise themselves.
+EDGE_LOWER = local(0)
+
+
+def edge_sweep(conn: Connection, at: datetime) -> None:
+    """Sweep with "now" pinned at at, looking only at EDGE_DAY's predictions."""
+    set_as_of(conn, at)
+    sweep(conn, lower=EDGE_LOWER, grace_s=600, fresh_s=120)
+
+
+def test_case06_late_update_for_a_finalised_stop_changes_nothing(
+    conn: Connection, prefixes: list[str]
+) -> None:
+    """A newer prediction for a stop already finalised updates the prediction, not the event."""
+    p = new_prefix(prefixes)
+    first = b.trip(
+        p + "T6",
+        service_date=EDGE_DATE,
+        stops=[b.stop(1, dep=local(8), delay=60), b.stop(2, dep=local(8, 30), delay=60)],
+    )
+    try:
+        process(conn, [b.message(first, local(7, 59))])
+        edge_sweep(conn, local(8, 20))
+        before = events_rows(conn, p)
+        assert [k[2] for k in before] == [1]
+        assert before[(p + "T6", EDGE_DAY, 1)]["delay_s"] == 60
+
+        late = b.trip(
+            p + "T6",
+            service_date=EDGE_DATE,
+            stops=[b.stop(1, dep=local(8, 4), delay=300), b.stop(2, dep=local(8, 34), delay=300)],
+        )
+        process(conn, [b.message(late, local(8, 21))])
+        edge_sweep(conn, local(8, 21))
+        edge_sweep(conn, local(8, 50))
+    finally:
+        set_as_of(conn, None)
+
+    after = events_rows(conn, p)
+    assert after[(p + "T6", EDGE_DAY, 1)] == before[(p + "T6", EDGE_DAY, 1)]  # finalised_at too
+    assert after[(p + "T6", EDGE_DAY, 2)]["delay_s"] == 300  # the other stop: the late value
+    row = conn.execute(
+        "SELECT departure_delay FROM events.stop_predictions"
+        " WHERE trip_id = %s AND stop_sequence = 1",
+        (p + "T6",),
+    ).fetchone()
+    assert row == (300,)
+
+
+def test_case08_vanished_trip_finalises_stops_by_their_time_only(
+    conn: Connection, prefixes: list[str]
+) -> None:
+    """The trip leaves the feed after its 2nd of 4 stops (ADR-0004: no early finalisation).
+
+    The stops whose time plus grace has passed are finalised; the later ones only once their
+    last predicted time passes, from the prediction they had, flagged stale. Not cancelled.
+    """
+    p = new_prefix(prefixes)
+    trip_id = p + "T8"
+    tu = b.trip(
+        trip_id,
+        service_date=EDGE_DATE,
+        stops=[
+            b.stop(1, dep=local(8), delay=0),
+            b.stop(2, dep=local(8, 20), delay=60),
+            b.stop(3, dep=local(8, 40), delay=60),
+            b.stop(4, arr=local(9), delay=60),
+        ],
+    )
+    try:
+        process(conn, [b.message(tu, local(8, 15)), b.tombstone(trip_id, local(8, 25), EDGE_DATE)])
+        assert trip(conn, trip_id)["removed_at"] == local(8, 25)
+
+        edge_sweep(conn, local(8, 31))
+        rows = events_rows(conn, p)
+        assert sorted(k[2] for k in rows) == [1, 2]
+
+        edge_sweep(conn, local(9, 30))
+    finally:
+        set_as_of(conn, None)
+    rows = events_rows(conn, p)
+    assert sorted(k[2] for k in rows) == [1, 2, 3, 4]
+    by_seq = {k[2]: v for k, v in rows.items()}
+    assert {v["status"] for v in by_seq.values()} == {"observed"}
+    assert [by_seq[s]["quality"] for s in (1, 2, 3, 4)] == ["fresh", "stale", "stale", "stale"]
+    assert by_seq[4]["prediction_lead_s"] == 45 * 60
+
+
+class SweepingFinaliser(Finaliser):
+    """A Finaliser that sweeps between every batch and never runs housekeeping.
+
+    Postponed sweeps (lag unknown or not 0) are retried at the next loop instead of 10 s
+    later, so the loop finalises as soon as it has caught up.
+    """
+
+    def __init__(self, lower: datetime | None = None) -> None:
+        """Sweep every loop; with lower, start from it instead of resume_lower."""
+        super().__init__(grace_s=600, fresh_s=120, interval_s=0)
+        self.next_housekeeping = float("inf")
+        self.sweeps_since_batch = 0
+        self.postponed = False
+        if lower is not None:
+            self.started, self.lower = True, lower
+
+    def tick(self, conn: Connection, lag: int | None, now: float) -> None:
+        """Sweep, and count the sweeps that ran (not postponed for lag or a lock timeout)."""
+        self.postponed = False
+        super().tick(conn, lag, now)
+        if not self.postponed:
+            self.sweeps_since_batch += 1
+
+    def postpone(self, now: float, fields: dict[str, Any]) -> None:
+        """Retry at once, and remember that this tick swept nothing."""
+        self.postponed = True
+        self.next_sweep = now
+
+
+class SweepHarness(Harness):
+    """A Harness that also waits for a sweep after the last batch before stopping."""
+
+    def __init__(
+        self, consumer: KafkaConsumer, finaliser: SweepingFinaliser, crash_on_commit: int | None
+    ) -> None:
+        """Wrap consumer and watch finaliser."""
+        super().__init__(consumer, crash_on_commit)
+        self.finaliser = finaliser
+
+    def consume(self, num_messages: int = 1, timeout: float = -1) -> list[Message]:
+        """Consume; a batch resets the sweep count."""
+        batch = super().consume(num_messages, timeout)
+        if batch:
+            self.finaliser.sweeps_since_batch = 0
+        return batch
+
+    def is_set(self) -> bool:
+        """Stop when idle and a sweep ran after the last batch."""
+        return super().is_set() and self.finaliser.sweeps_since_batch > 0
+
+
+def test_case17_crash_before_the_offset_commit_with_sweeps_running(
+    conn: Connection, prefixes: list[str], topic: str
+) -> None:
+    """A crash between DB and offset commit, with sweeps running, leaves no duplicate events.
+
+    The real loop, sweeping between batches, dies after a DB commit and before the offset
+    commit. The restart consumes the batch again and finalises it: the tables equal those from
+    the same messages processed and swept once without a crash.
+
+    Wave 1 is consumed and swept. Wave 2 updates stops finalised in wave 1, moves a stop of
+    another trip into the due window and adds a trip; the loop dies on its offset commit.
+    """
+    as_of = local(8, 30)
+
+    def waves(p: str) -> tuple[list[b.Msg], list[b.Msg]]:
+        """Return the two waves of messages for trips with prefix p."""
+        a = [b.stop(1, dep=local(8), delay=0), b.stop(2, dep=local(8, 10), delay=0)]
+        later = [b.stop(1, dep=local(8, 40), delay=0)]
+        wave1 = [
+            b.message(b.trip(p + "A", service_date=EDGE_DATE, stops=a), local(7, 55)),
+            b.message(b.trip(p + "B", service_date=EDGE_DATE, stops=later), local(7, 55)),
+        ]
+        a2 = [b.stop(1, dep=local(8, 2), delay=120), b.stop(2, dep=local(8, 12), delay=120)]
+        moved = [b.stop(1, dep=local(8, 5), delay=-300)]  # B's stop is now due
+        added = [b.stop(1, dep=local(8, 1), delay=60), b.stop(2, dep=local(8, 50))]
+        wave2 = [
+            b.message(b.trip(p + "A", service_date=EDGE_DATE, stops=a2), local(8, 12)),
+            b.message(b.trip(p + "B", service_date=EDGE_DATE, stops=moved), local(8, 12)),
+            b.message(b.trip(p + "C", service_date=EDGE_DATE, stops=added), local(8, 12)),
+        ]
+        return wave1, wave2
+
+    set_as_of(conn, as_of)
+    try:
+        reference = new_prefix(prefixes)
+        ref1, ref2 = waves(reference)
+        process(conn, ref1)
+        sweep(conn, lower=EDGE_LOWER, grace_s=600, fresh_s=120)
+        process(conn, ref2)
+        sweep(conn, lower=EDGE_LOWER, grace_s=600, fresh_s=120)
+        expected = (table_digest(conn, reference), events_digest(conn, reference))
+        assert expected[1][0] == 4  # A1, A2, B1, C1
+
+        p = new_prefix(prefixes)
+        wave1, wave2 = waves(p)
+        producer = Producer({"bootstrap.servers": BOOTSTRAP, "enable.idempotence": True})
+        group = f"it-{uuid.uuid4().hex[:8]}"
+
+        def produce(messages: list[b.Msg]) -> None:
+            """Publish messages to the test topic."""
+            for m in messages:
+                producer.produce(topic, m.value(), m.key(), headers=m.headers())
+            assert producer.flush(15) == 0
+
+        def run_loop(finaliser: SweepingFinaliser, crash_on_commit: int | None = None) -> None:
+            """Run the consumer loop with finaliser until it is idle and swept (or crashes)."""
+            harness = SweepHarness(consumer(group), finaliser, crash_on_commit)
+            harness.inner.subscribe([topic])
+            try:
+                run(harness, conn, harness, max_messages=500, max_wait_s=1.0, finaliser=finaliser)
+            finally:
+                harness.inner.close()
+
+        produce(wave1)
+        run_loop(SweepingFinaliser(lower=EDGE_LOWER))  # first start: look only at EDGE_DAY
+        assert events_digest(conn, p)[0] == 2  # A1 and A2
+
+        produce(wave2)
+        with pytest.raises(Crash):
+            run_loop(SweepingFinaliser(), crash_on_commit=1)
+        # The crash came at the first commit: wave 2's first batch (maybe not all of it) is
+        # stored, and no sweep ran after it.
+        assert events_digest(conn, p)[0] == 2
+
+        assert resume_lower(conn, 600) is not None  # the restart looks only at recent rows
+        run_loop(SweepingFinaliser())
+        assert (table_digest(conn, p), events_digest(conn, p)) == expected
+    finally:
+        set_as_of(conn, None)

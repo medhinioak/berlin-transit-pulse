@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 # Topic auto-creation is off: a missing topic won't appear by itself, so exit instead of
 # polling forever.
 MISSING_TOPIC = (KafkaError.UNKNOWN_TOPIC_OR_PART, KafkaError._UNKNOWN_TOPIC)
+# lag() asks the broker for committed offsets only while a partition has no position yet.
+COMMITTED_TIMEOUT_S = 5.0
 
 
 class KafkaMessage(Protocol):
@@ -97,6 +99,12 @@ class Consumer(Protocol):
         """Return the low and high watermark of a partition."""
         ...
 
+    def committed(
+        self, partitions: list[TopicPartition], timeout: float = -1
+    ) -> list[TopicPartition]:
+        """Return the group's committed offset per partition (negative if none)."""
+        ...
+
 
 class StopSignal(Protocol):
     """The part of threading.Event the loop uses."""
@@ -135,21 +143,40 @@ def offsets_to_commit(messages: Sequence[KafkaMessage]) -> list[TopicPartition]:
     return [TopicPartition(t, p, o + 1) for (t, p), o in sorted(last.items())]
 
 
-def lag(consumer: Consumer) -> int | None:
+def lag(consumer: Consumer, *, ask_broker: bool = True) -> int | None:
     """Return messages behind the end of the assigned partitions, from cached watermarks.
 
-    None if unknown, e.g. with no partitions assigned during a rebalance.
+    A partition nothing was consumed from yet has no position: it counts from where the
+    consumer will start, the group's committed offset, or the low watermark if there is no
+    usable one (auto.offset.reset=earliest), so an empty or fully read partition is caught up
+    (#23). That asks the broker (up to COMMITTED_TIMEOUT_S); with ask_broker=False such a
+    partition makes the lag unknown instead. None if unknown, e.g. with no partitions
+    assigned during a rebalance, or before the first fetch.
     """
     total = 0
     try:
         assigned = consumer.assignment()
         if not assigned:
             return None
-        for tp in consumer.position(assigned):
-            _low, high = consumer.get_watermark_offsets(tp, cached=True)
-            if tp.offset < 0 or high < 0:
+        positions = consumer.position(assigned)
+        unread = [tp for tp in positions if tp.offset < 0]
+        if unread and not ask_broker:
+            return None
+        committed = {
+            (tp.topic, tp.partition): tp.offset
+            for tp in (consumer.committed(unread, timeout=COMMITTED_TIMEOUT_S) if unread else [])
+        }
+        for tp in positions:
+            low, high = consumer.get_watermark_offsets(tp, cached=True)
+            start = tp.offset
+            if start < 0:
+                # No commit, one retention deleted past, or one beyond the end of the log (a
+                # broker that lost its tail): the consumer resets to the low watermark.
+                offset = committed.get((tp.topic, tp.partition), -1)
+                start = offset if 0 <= low <= offset <= high else low
+            if start < 0 or high < 0:
                 return None
-            total += max(0, high - tp.offset)
+            total += max(0, high - start)
     except KafkaException:
         return None
     return total
@@ -295,7 +322,8 @@ def run(
                 raise
             fields["committed"] = False
             fields["commit_error"] = str(exc)
-        fields["lag"] = lag(consumer)
+        # Cheap: no broker call, so the log line never holds up the loop.
+        fields["lag"] = lag(consumer, ask_broker=False)
         fields["batch_ms"] = round((time.monotonic() - started) * 1000)
         warn = fields["skipped_invalid"] or not fields["committed"]
         level = logging.WARNING if warn else logging.INFO

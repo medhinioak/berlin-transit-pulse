@@ -105,6 +105,23 @@ Status is one of: _fixed_, _workaround_ (remove when the upstream fix lands), _o
 - **Fix:** poll every 30 s, send gzip and If-None-Match, and a User-Agent with contact details.
 - **Status:** _fixed_ (by design)
 
+## Processing
+
+### Finalisation never runs while a partition has nothing to consume
+
+- **Seen:** 2026-12-01, #23 (edge-case tests), `test_case17_crash_before_the_offset_commit_with_sweeps_running`.
+- **Symptom:** the processor stored every message but logged only `sweep postponed` with
+  `lag: null`; no stop event was written.
+- **Cause:** `lag()` treated a partition with no consumer position as "lag unknown".
+  librdkafka reports position `-1001` until a message has been consumed from a partition, so
+  an empty partition, or every partition after a restart while nothing new arrives (a feed
+  outage), kept the lag unknown and the sweep postponed until new messages came.
+- **Fix:** a partition without a position counts from the group's committed offset, or from
+  the low watermark if there is none or it lies outside the log (`auto.offset.reset=earliest`).
+  Only the sweep decision asks the broker for it, and only while such a partition exists; the
+  batch log line keeps the cached lag.
+- **Status:** _fixed_
+
 ## Database
 
 ### Two concurrent imports could mark the active version failed

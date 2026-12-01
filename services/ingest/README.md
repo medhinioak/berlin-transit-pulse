@@ -58,7 +58,9 @@ normal interval. A snapshot is invalid if it isn't a FeedMessage, isn't valid gz
 GTFS-RT 1.0/2.0, isn't FULL_DATASET, or has no header timestamp.
 
 Tests never call the feed: they use `httpx.MockTransport`, the recorded fixtures and a fake
-clock.
+clock. The diffing edge cases of [`docs/testing.md`](../../docs/testing.md#edge-cases-23)
+(repeated snapshots, renumbered entities, duplicate keys) are in `tests/test_edge_cases.py`,
+built with `tests/ingest_builders.py`.
 
 ## Fixtures mode
 
