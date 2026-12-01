@@ -47,8 +47,8 @@ exists, no definition is final. Two official punctuality definitions are the sta
 - S-Bahn Berlin counts a train as punctual up to 5:59 min late.
 
 **Measurement validity.** The feed carries predictions, not measured arrivals. An "observed"
-stop event is the last prediction made before the stop time, after a grace window
-(planned ADR-0004). The methodology page says so, and the figures are checked against outside
+stop event is a stop's latest prediction, finalised 10 minutes after the predicted time
+([ADR-0004](adr/0004-define-an-observed-stop-event.md)). The methodology page says so, and the figures are checked against outside
 references before launch.
 
 **Product surfaces**

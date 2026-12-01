@@ -1,7 +1,7 @@
 [project]
 name = "btp-processor"
 version = "0.1.0"
-description = "Stop-event processor: keeps the latest prediction per trip and stop in Postgres."
+description = "Stop-event processor: keeps the latest prediction per stop and finalises stop events."
 requires-python = ">=3.12"
 dependencies = [
     "btp-common",
