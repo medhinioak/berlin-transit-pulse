@@ -10,8 +10,10 @@ added on 2026-11-20 from other project documents are the two "Present" data risk
 plan, static GTFS disk growth and the single maintainer; their ratings are an assessment, to be
 confirmed at the next milestone gate. "Present" means the problem has already been observed.
 
-Last review: 2026-11-21, M1 gate (#14). The ratings of the rows added on 2026-11-20 are
-confirmed. Added: fixtures mode and the timetable change.
+Last review: 2026-12-01, M2 gate (#21). Lowered: the timetable change, fixtures mode, memory
+on the server and static GTFS disk growth, each mitigated by M2 work. Added: the root volume
+filling with stop predictions. Updated: instance loss (no backups yet) and the single
+maintainer (runbook exists). Previous review: 2026-11-21, M1 gate (#14).
 
 ## Data
 
@@ -19,12 +21,12 @@ confirmed. Added: fixtures mode and the timetable change.
 | --- | --- | --- |
 | **Feed outages or partial data.** VBB reports missing data since 2026-06-04, plus outages in February and March 2026 | High | Record coverage per hour and mode. Exclude hours below a coverage threshold from metrics and show the gaps in the UI. Subscribe to VBB's Atom news feed. Freshness alarm |
 | **S-Bahn or DB-operated data incomplete** | Medium | S-Bahn was kept in scope after the rush-hour check on 2026-11-18 (#1). Per-mode coverage metric; show "insufficient data" rather than a misleading 100% on time |
-| **Annual timetable change on 2026-12-13** (the current static GTFS runs to 12 December) breaks trip matching | High | Versioned GTFS import, rehearsed during M3 ([ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md)). Match-rate alarm. Keep the previous version for late updates |
+| **Annual timetable change on 2026-12-13** breaks trip matching | Medium | Versioned GTFS import ([ADR-0009](adr/0009-version-static-gtfs-and-swap-atomically.md)) with daily refresh, staged activation on the eve and the version chosen per service day (#24, [ADR-0023](adr/0023-stage-record-and-prune-schedule-versions.md)). The active version on 2026-12-01 already runs to 2027-12-11. Runbook check on 10–12 and 13 December ([runbook](runbook.md#13-december-2026-the-timetable-change)). Match-rate alarm still planned (M3) |
 | **Late and duplicate events:** repeated snapshots, predictions changing after a stop is passed, trips vanishing before the last stop | High | Idempotent upserts keyed by (`trip_id`, `service_date`, `stop_sequence`). Finalise only after a grace window. Tests built from recorded snapshots |
 | **Measurement validity.** "Observed" means the last prediction before the stop time, not a measured arrival | Medium | State it on the methodology page. Check against BVG's yearly figures and live departures. Record it in an ADR |
 | **GTFS time quirks:** times past 24:00, service days, daylight-saving changes | Medium | Use the GTFS service date throughout. Unit tests for after-midnight trips and DST |
 | **Schema or format changes:** new fields, a switch to differential mode, extensions | Low | Protobuf ignores unknown fields. Contract tests on fixtures. Alerts on unexpected entity counts or missing fields |
-| **Fixtures mode breaks at the timetable change or on a mode switch.** The local stack, the integration tests and the CI smoke test replay 2026-11-18 data | Medium | Compose defaults every service to fixtures, with the mini GTFS that matches the fixtures (v0.1). Switching modes on one volume and failing loudly are #75 (M2). The CI smoke test catches an empty result on every PR |
+| **Fixtures mode breaks at the timetable change or on a mode switch.** The local stack, the integration tests and the CI smoke test replay 2026-11-18 data | Low | Fixtures and live mode are separate compose projects with their own volumes, and fixtures mode imports the mini GTFS that matches the fixtures (#75). metrics-api answers 503 if replayed trips are missing from the schedule. The CI smoke test catches an empty result on every PR |
 | **Rate limiting or blocking** (7 requests per minute; generic User-Agents blocked) | Low | Poll twice a minute with ETag and gzip, User-Agent with contact details, reverse DNS on the Elastic IP, back off on 429 and 5xx |
 | **Licensing (CC BY 4.0)** | Low | Attribution on every page and in the README. The methodology page names the sources. No public live mirror of the raw feed |
 | **Realtime stop IDs missing from the static data** (about 1.3% of updates) | Present | Match by `stop_sequence` within the trip, not by `stop_id` ([troubleshooting](troubleshooting.md#realtime-stop_ids-that-arent-in-the-static-gtfs)) |
@@ -34,11 +36,12 @@ confirmed. Added: fixtures mode and the timetable change.
 
 | Risk | Likelihood | Mitigation |
 | --- | --- | --- |
-| **Kafka and Postgres too big for 2 GB of RAM** | Medium | Measure at M2 (#20). Tuned heaps and 1 GB swap. Fallback: t4g.medium, or move Postgres off the box |
-| **Instance or disk loss** | Low | Nightly `pg_dump` and Parquet in S3. Terraform rebuild in under 30 minutes |
-| **Cost overrun** | Low | Budgets, anomaly detection, S3 lifecycle rules, no NAT gateway or load balancer ([cost](cost.md)) |
+| **Kafka and Postgres too big for 2 GB of RAM** | Low | Measured on the server for 5.8 days (#20): at least 490 MiB available, no OOM kills. Limits per container ([ADR-0022](adr/0022-size-the-release-server-from-measured-memory.md)); provisional limits re-measured in #97. Fallback: t4g.medium |
+| **Root volume fills** (+0.44 GB a day, mostly `events.stop_predictions`, full around 2027-01-18) | High | Keep only about 3 days of `stop_predictions` and `trip_state` (#22, M3). The 48 h check reports disk use. Fallback: grow the gp3 volume (about $0.08 per GB-month) |
+| **Instance or disk loss** | Low | Until nightly `pg_dump` lands (#28, M3), replacing the instance loses all Postgres data; raw snapshots of the last 14 days stay in S3. Later: Parquet history in S3 (M4). Rebuild steps in the [runbook](runbook.md#if-the-instance-is-replaced) |
+| **Cost overrun** | Low | Budgets, anomaly detection, S3 lifecycle rules, no NAT gateway or load balancer ([cost](cost.md)). Cost Explorer showed $0 and a $0 forecast on 2026-12-01, and costs can't be split by tag on the Free plan; re-checked at the M3 gate |
 | **AWS Free plan ends** around mid-May 2027 or when credits run out, and some services may not be on it | Scheduled | Upgrade to the Paid plan before then. Check MSK availability before the proof-of-concept issue ([cost](cost.md#credits-and-the-free-plan)) |
-| **Postgres disk fills with static GTFS versions** (about 1 GB each; pruning is not built) | Medium | Prune retired versions before the weekly refresh runs for long (#24) |
+| **Postgres disk fills with static GTFS versions** (about 1 GB each) | Low | Retired versions are pruned by the daily refresh (#24, [ADR-0023](adr/0023-stage-record-and-prune-schedule-versions.md)) |
 | **Proof-of-concept stack left running** | Medium | Separate Terraform state and tags, a budget alert for the run, an automatic scheduled destroy |
 
 ## Delivery and organisation
@@ -46,5 +49,5 @@ confirmed. Added: fixtures mode and the timetable change.
 | Risk | Likelihood | Mitigation |
 | --- | --- | --- |
 | **Schedule slip** (holidays, limited capacity) | High | Collection goes live at M2. Cut list in the [plan](plan.md#cut-list). Exit criteria decide each milestone, not dates |
-| **Single maintainer.** Knowledge and access sit with one part-time person | Medium | The documentation set, ADRs and issues with acceptance criteria are written to stand alone. All infrastructure is Terraform, with no console-only changes beyond the account baseline. A runbook arrives with M2. Open: how a second person gets AWS access ([`aws-account.md`](aws-account.md#access-for-additional-people)) |
+| **Single maintainer.** Knowledge and access sit with one part-time person | Medium | The documentation set, ADRs and issues with acceptance criteria are written to stand alone. All infrastructure is Terraform, with no console-only changes beyond the account baseline. The [runbook](runbook.md) covers deploy, roll back, logs, timers and shutdown. Open: how a second person gets AWS access ([`aws-account.md`](aws-account.md#access-for-additional-people)) |
 | **Alternatives sprawl and rot,** delaying launch or reading as dead code | High | Start only after M3. Pick the top five first. Each must run with one command in CI on the same recorded fixtures, or it gets deleted ([alternatives](alternatives.md)) |

@@ -8,11 +8,12 @@ BVG publishes per-line punctuality once a year. This project turns the live feed
 continuously updated picture: on-time rate, delays, cancellations and headway regularity per
 line, stop and hour, for buses, trams, the U-Bahn, the S-Bahn and regional trains in Berlin.
 
-**Status: [v0.1](https://github.com/medhinioak/berlin-transit-pulse/releases/tag/v0.1), local walking skeleton (2026-11-21).** The pipeline runs end to end on a
-developer machine, from recorded feed snapshots to a read-only API and one page showing the
-current delay by mode. It is a live indicator, not yet a punctuality rate. Nothing is deployed
-to AWS yet and there is no public site. The first public release, v1.0, is targeted for
-2027-01-17. Current status: [`docs/plan.md`](docs/plan.md).
+**Live: <https://d2zw9mnfn5xyia.cloudfront.net>**
+
+**Status: [v0.2](https://github.com/medhinioak/berlin-transit-pulse/releases/tag/v0.2), collecting live data 24/7 in AWS.** One server polls
+VBB's feed every 30 seconds around the clock, and the page shows the current delay by mode. It
+is a live indicator, not yet a punctuality rate: reliability metrics come with M3. The first
+public release, v1.0, is targeted for 2027-01-17. Current status: [`docs/plan.md`](docs/plan.md).
 
 ## What it answers
 
@@ -27,19 +28,28 @@ numbers with a documented method. Scope and non-goals: [`docs/spec.md`](docs/spe
 
 ```text
 VBB GTFS-RT feed, polled every 30 s (or recorded snapshots)
-  └─► ingest (diffs snapshots, publishes changed trips)
+  └─► ingest (diffs snapshots, publishes changed trips; raw snapshot to S3 every 5 min)
         └─► Kafka topic trip-updates
               └─► stop-event-processor ─► Postgres, schema events
                                               └─► metrics-jobs ─► Postgres, schema marts (views)
                                                                       └─► metrics-api ─► web page
+                                                                          (CloudFront)
 VBB static GTFS ─► schedule ─► Postgres, schema schedule ─► read by metrics-jobs and the API views
 ```
 
 Five Python services, each in its own container with its own database role, talk through one
-Kafka topic and a read-only API. In v0.1 all of it runs in Docker Compose on a laptop; marts are
-SQL views over the live state. Planned, not built yet: the AWS release server with Terraform
-within €20 per month and CloudFront in front (M2), finalised stop events and reliability metrics
-(M3), and Parquet history in S3 (M4). Full design, trade-offs and what is built versus planned:
+Kafka topic and a read-only API; marts are SQL views over the live state.
+
+- **Deployed (v0.2):** one EC2 t4g.small in `eu-north-1` runs the whole stack with Docker
+  Compose. CloudFront serves the page from S3 and passes `/api/*` to the server. Raw snapshots
+  go to S3 every 5 minutes, kept 14 days. Systemd timers refresh the static timetable daily.
+  Terraform builds it all, and GitHub Actions deploys every green commit on `main` through SSM,
+  with no SSH. The budget is €20 per month ([`docs/cost.md`](docs/cost.md)).
+- **Locally:** the same stack runs in Docker Compose on recorded snapshots, with no network.
+- **Planned:** finalised stop events and reliability metrics (M3), and Parquet history in S3
+  (M4).
+
+Full design, trade-offs and what is built versus planned:
 [`docs/architecture.md`](docs/architecture.md).
 
 | Area | Choice |

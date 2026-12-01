@@ -102,7 +102,7 @@ that are gone.
 [`deploy/release/check-uptime.sh`](../deploy/release/check-uptime.sh) reports on the last 48
 hours: container restarts and OOM flags, gaps between ingest polls over 5 minutes, raw
 snapshots in S3 (about 576 in 48 h) and gaps between them, how many `events.trip_state` rows
-were updated, kernel OOM kills, memory and disk. It needn't be deployed; run it from your
+were updated, the Kafka volume and its oldest segments, kernel OOM kills, memory and disk. It needn't be deployed; run it from your
 machine:
 
 ```bash

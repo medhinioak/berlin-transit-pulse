@@ -7,6 +7,8 @@
 #   - ingest polls from the container logs: count, statuses, gaps over GAP_S;
 #   - raw snapshots in S3: count and gaps over 2 × 5 minutes;
 #   - events.trip_state: rows, rows updated in the window, latest feed_ts;
+#   - Kafka: volume size, segments and the oldest segment per partition (under about 25 h old
+#     once retention applies, ADR-0022);
 #   - kernel OOM kills in the window, memory and disk.
 # Docker keeps 3 × 10 MB of logs per container, so the poll section says which span it covers.
 set -uo pipefail
@@ -86,6 +88,14 @@ dc exec -T postgres psql -U postgres -d btp -XAtF ' ' -c "
          'updated_in_window', count(*) FILTER (WHERE updated_at >= '$since'),
          'latest_feed_ts', max(feed_ts)
   FROM events.trip_state"
+
+echo "== Kafka trip-updates: volume size, segments and oldest segment (retention 24 h, hourly segments)"
+vol=$(docker volume inspect -f '{{.Mountpoint}}' btp-live_kafka-data)
+du -sh "$vol"
+for p in "$vol"/trip-updates-*; do
+  oldest=$(ls -1tr "$p"/*.log 2>/dev/null | head -1)
+  [ -n "$oldest" ] && echo "$(basename "$p") $(ls "$p"/*.log | wc -l) segments, oldest $(date -u -r "$oldest" +%Y-%m-%dT%H:%MZ)"
+done
 
 echo "== kernel OOM kills since $since"
 journalctl -k --since "$since" --no-pager -q | grep -iE 'out of memory|oom-kill|killed process' || echo "none"
