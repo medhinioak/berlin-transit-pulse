@@ -127,8 +127,8 @@ changing their defaults changes the definition and needs a new ADR.
   then keeps `stop_predictions` at about 4 service days (~1.3 GB with the new index), whose freed
   space Postgres reuses. With 20 GB free on 2026-12-01, the 30 GB disk would fill around
   2027-01-14, about when M4 (target 2027-01-10) would export and drop partitions. The volume is
-  grown to 50 GB (#101, decided 2026-12-01), which lasts to about early March 2027; see
-  [risks](../risks.md).
+  grown to 40 GB (#101, decided 2026-12-01; 50 GB would cross the $20 budget alerts), which
+  lasts to about 2027-02-10; see [risks](../risks.md).
 - Whether predictions still change after the 10-minute grace window can't be read from the
   stored data (only the latest prediction is kept). After the deploy, comparing `stop_events`
   with the later state of `stop_predictions` measures it; that decides whether the window
