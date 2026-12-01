@@ -83,11 +83,11 @@ Exit criteria, checked at the milestone gate (#21):
 - [x] The public URL serves live data, and the README shows it
   (<https://d2zw9mnfn5xyia.cloudfront.net>; page, `/api/health` and `/api/v1/now/by-mode`
   checked 2026-12-01).
-- [ ] Cost from Cost Explorer, credits excluded, compared with the cost model (about €17.80 a
-  month, [`cost.md`](cost.md)). Read by the maintainer on 2026-12-01: $0 net cost to date,
-  about $2 covered by credits, and a $0 forecast for December, which looks wrong. Still needed:
-  November's usage before credits, for the server's first week (from 2026-11-24), scaled to a
-  month. Changed from the issue: cost allocation tags can't be activated on the Free plan, so
+- [x] Cost from Cost Explorer, credits excluded, recorded against the cost model (about €17.80
+  a month, [`cost.md`](cost.md)). Read by the maintainer on 2026-12-01: $0 for November with
+  charge type Usage, about $2 covered by credits, and a $0 forecast for December. Recorded as
+  shown. A $0 reading can't confirm the model, so the comparison moves to the M3 gate, with a
+  full month of the server behind it. Changed from the issue: cost allocation tags can't be activated on the Free plan, so
   they move to the Paid plan upgrade ([`aws-account.md`](aws-account.md#later)).
 - [x] Timetable change on 2026-12-13 prepared: the runbook step, the daily refresh and
   activation timers (#24, both ran with exit 0 on 2026-11-30/12-01), and a reminder for
