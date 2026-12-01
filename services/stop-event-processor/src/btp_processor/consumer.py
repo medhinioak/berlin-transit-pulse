@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 # Topic auto-creation is off: a missing topic won't appear by itself, so exit instead of
 # polling forever.
 MISSING_TOPIC = (KafkaError.UNKNOWN_TOPIC_OR_PART, KafkaError._UNKNOWN_TOPIC)
+# lag() asks the broker for committed offsets only while a partition has no position yet.
+COMMITTED_TIMEOUT_S = 5.0
 
 
 class KafkaMessage(Protocol):
@@ -97,6 +99,12 @@ class Consumer(Protocol):
         """Return the low and high watermark of a partition."""
         ...
 
+    def committed(
+        self, partitions: list[TopicPartition], timeout: float = -1
+    ) -> list[TopicPartition]:
+        """Return the group's committed offset per partition (negative if none)."""
+        ...
+
 
 class StopSignal(Protocol):
     """The part of threading.Event the loop uses."""
@@ -138,18 +146,31 @@ def offsets_to_commit(messages: Sequence[KafkaMessage]) -> list[TopicPartition]:
 def lag(consumer: Consumer) -> int | None:
     """Return messages behind the end of the assigned partitions, from cached watermarks.
 
-    None if unknown, e.g. with no partitions assigned during a rebalance.
+    A partition nothing was consumed from yet has no position: it counts from the group's
+    committed offset, or from the low watermark (auto.offset.reset=earliest) if there is
+    none, so an empty or fully read partition is caught up (#23). None if unknown, e.g. with
+    no partitions assigned during a rebalance, or before the first fetch.
     """
     total = 0
     try:
         assigned = consumer.assignment()
         if not assigned:
             return None
-        for tp in consumer.position(assigned):
-            _low, high = consumer.get_watermark_offsets(tp, cached=True)
-            if tp.offset < 0 or high < 0:
+        positions = consumer.position(assigned)
+        unread = [tp for tp in positions if tp.offset < 0]
+        committed = {
+            (tp.topic, tp.partition): tp.offset
+            for tp in (consumer.committed(unread, timeout=COMMITTED_TIMEOUT_S) if unread else [])
+        }
+        for tp in positions:
+            low, high = consumer.get_watermark_offsets(tp, cached=True)
+            start = tp.offset
+            if start < 0:
+                # Retention may have deleted past the committed offset: start at low then.
+                start = max(committed.get((tp.topic, tp.partition), -1), low)
+            if start < 0 or high < 0:
                 return None
-            total += max(0, high - tp.offset)
+            total += max(0, high - start)
     except KafkaException:
         return None
     return total

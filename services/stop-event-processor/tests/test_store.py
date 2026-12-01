@@ -114,3 +114,70 @@ class NoAssignment:
 def test_lag_is_unknown_without_assignment() -> None:
     """No assigned partitions means lag is unknown, not 0."""
     assert lag(NoAssignment()) is None  # type: ignore[arg-type]
+
+
+class Partitions:
+    """A consumer with fixed positions, cached watermarks and committed offsets per partition."""
+
+    def __init__(
+        self, position: list[int], watermarks: list[tuple[int, int]], committed: list[int]
+    ) -> None:
+        """One entry per partition 0, 1, …; negative offsets mean none (-1001 in librdkafka)."""
+        self.positions, self.watermarks, self.commits = position, watermarks, committed
+        self.committed_calls: list[list[int]] = []
+
+    def assignment(self) -> list[TopicPartition]:
+        """Return every partition."""
+        return [TopicPartition("trip-updates", p) for p in range(len(self.positions))]
+
+    def position(self, partitions: list[TopicPartition]) -> list[TopicPartition]:
+        """Return the fixed positions."""
+        return [
+            TopicPartition(tp.topic, tp.partition, self.positions[tp.partition])
+            for tp in partitions
+        ]
+
+    def committed(
+        self, partitions: list[TopicPartition], timeout: float = -1
+    ) -> list[TopicPartition]:
+        """Return the fixed committed offsets, recording which partitions were asked for."""
+        self.committed_calls.append([tp.partition for tp in partitions])
+        return [
+            TopicPartition(tp.topic, tp.partition, self.commits[tp.partition]) for tp in partitions
+        ]
+
+    def get_watermark_offsets(
+        self, partition: TopicPartition, timeout: float = -1, cached: bool = False
+    ) -> tuple[int, int]:
+        """Return the fixed watermarks."""
+        return self.watermarks[partition.partition]
+
+
+def test_lag_counts_from_the_position() -> None:
+    """Partitions read from: high watermark minus position; no broker lookup."""
+    consumer = Partitions([5, 10], [(0, 8), (0, 10)], [-1001, -1001])
+    assert lag(consumer) == 3  # type: ignore[arg-type]
+    assert consumer.committed_calls == []
+
+
+def test_lag_of_an_empty_or_fully_read_partition_is_0() -> None:
+    """Nothing consumed yet: empty partitions and ones read up to the commit are caught up.
+
+    Regression (#23): lag was unknown while any partition had no position, which postponed
+    every sweep, e.g. after a restart during a feed outage.
+    """
+    consumer = Partitions([-1001, -1001, 4], [(0, 0), (3, 7), (0, 4)], [-1001, 7, -1001])
+    assert lag(consumer) == 0  # type: ignore[arg-type]
+    assert consumer.committed_calls == [[0, 1]]
+
+
+def test_lag_without_position_counts_from_the_commit_or_the_low_watermark() -> None:
+    """A new group starts at the low watermark; a commit older than it counts from low."""
+    consumer = Partitions([-1001, -1001, -1001], [(2, 9), (5, 9), (0, 9)], [-1001, 3, 6])
+    assert lag(consumer) == 7 + 4 + 3  # type: ignore[arg-type]
+
+
+def test_lag_is_unknown_before_the_first_fetch() -> None:
+    """No cached watermark yet: unknown, not 0."""
+    consumer = Partitions([-1001], [(-1001, -1001)], [-1001])
+    assert lag(consumer) is None  # type: ignore[arg-type]
