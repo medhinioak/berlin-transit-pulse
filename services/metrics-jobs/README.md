@@ -111,6 +111,14 @@ a Postgres restart pays for an empty cache; the 500 ms target (#9) holds once wa
   every day kept. Retention or an index on `trip_state` (processor schema) comes before it
   matters.
 
+## Calibration
+
+`sql/calibration/dq_calibration.sql` measures, on the live data of the last 24 hours, what
+the data-quality checks would report: the spread of each value, and how many line-hours a
+coverage threshold of 60%, 70% or 80% would make gaps. It is read-only (temporary tables,
+`ROLLBACK`) and runs on the server as the superuser; the command is in the file. Rerun it
+before changing a threshold (ADR-0010).
+
 ## Tests
 
 ```sh
