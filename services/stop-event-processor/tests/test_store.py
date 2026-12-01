@@ -181,3 +181,17 @@ def test_lag_is_unknown_before_the_first_fetch() -> None:
     """No cached watermark yet: unknown, not 0."""
     consumer = Partitions([-1001], [(-1001, -1001)], [-1001])
     assert lag(consumer) is None  # type: ignore[arg-type]
+
+
+def test_lag_counts_from_low_when_the_commit_is_beyond_the_log() -> None:
+    """A commit past the high watermark (a broker that lost its log tail) resets to low."""
+    consumer = Partitions([-1001], [(0, 1000)], [1200])
+    assert lag(consumer) == 1000  # type: ignore[arg-type]
+
+
+def test_lag_without_asking_the_broker_is_unknown_for_unread_partitions() -> None:
+    """The batch log line doesn't wait on the broker: a partition without position is None."""
+    consumer = Partitions([-1001, 4], [(0, 0), (0, 4)], [-1001, -1001])
+    assert lag(consumer, ask_broker=False) is None  # type: ignore[arg-type]
+    assert consumer.committed_calls == []
+    assert lag(Partitions([3], [(0, 5)], [-1001]), ask_broker=False) == 2  # type: ignore[arg-type]

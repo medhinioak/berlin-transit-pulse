@@ -100,8 +100,9 @@ Status is one of: _fixed_, _workaround_ (remove when the upstream fix lands), _o
   an empty partition, or every partition after a restart while nothing new arrives (a feed
   outage), kept the lag unknown and the sweep postponed until new messages came.
 - **Fix:** a partition without a position counts from the group's committed offset, or from
-  the low watermark for a new group (`auto.offset.reset=earliest`); the broker is asked only
-  while such a partition exists.
+  the low watermark if there is none or it lies outside the log (`auto.offset.reset=earliest`).
+  Only the sweep decision asks the broker for it, and only while such a partition exists; the
+  batch log line keeps the cached lag.
 - **Status:** _fixed_
 
 ## Database

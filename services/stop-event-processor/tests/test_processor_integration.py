@@ -669,7 +669,9 @@ def local(hour: int, minute: int = 0) -> datetime:
     return datetime(EDGE_DAY.year, EDGE_DAY.month, EDGE_DAY.day, hour, minute, tzinfo=BERLIN)
 
 
-EDGE_LOWER = local(0) - timedelta(days=1)
+# Sweeps look only from EDGE_DAY's midnight: the day before is SHIFT_DAYS, whose fixture
+# trips the other finalisation tests finalise themselves.
+EDGE_LOWER = local(0)
 
 
 def edge_sweep(conn: Connection, at: datetime) -> None:
@@ -768,17 +770,20 @@ class SweepingFinaliser(Finaliser):
         super().__init__(grace_s=600, fresh_s=120, interval_s=0)
         self.next_housekeeping = float("inf")
         self.sweeps_since_batch = 0
+        self.postponed = False
         if lower is not None:
             self.started, self.lower = True, lower
 
     def tick(self, conn: Connection, lag: int | None, now: float) -> None:
-        """Sweep, and count the sweeps that ran (lag 0)."""
+        """Sweep, and count the sweeps that ran (not postponed for lag or a lock timeout)."""
+        self.postponed = False
         super().tick(conn, lag, now)
-        if lag == 0:
+        if not self.postponed:
             self.sweeps_since_batch += 1
 
     def postpone(self, now: float, fields: dict[str, Any]) -> None:
-        """Retry at once."""
+        """Retry at once, and remember that this tick swept nothing."""
+        self.postponed = True
         self.next_sweep = now
 
 
@@ -874,7 +879,9 @@ def test_case17_crash_before_the_offset_commit_with_sweeps_running(
         produce(wave2)
         with pytest.raises(Crash):
             run_loop(SweepingFinaliser(), crash_on_commit=1)
-        assert events_digest(conn, p)[0] == 2  # wave 2 stored, not yet swept
+        # The crash came at the first commit: wave 2's first batch (maybe not all of it) is
+        # stored, and no sweep ran after it.
+        assert events_digest(conn, p)[0] == 2
 
         assert resume_lower(conn, 600) is not None  # the restart looks only at recent rows
         run_loop(SweepingFinaliser())

@@ -37,7 +37,7 @@ before and cover the case as stated.
 | 6 | Late update for a finalised stop | `stop_events` row unchanged (insert-only) | processor `test_processor_integration.py::test_case06_late_update_for_a_finalised_stop_changes_nothing` |
 | 7 | Prediction stops updating long before the stop | Finalised with `quality = stale` | processor `test_edge_cases.py::test_case07_prediction_that_stopped_updating_is_finalised_stale` |
 | 8 | Trip vanishes from the feed mid-route | Each stop finalised once its own time plus the grace window has passed, from its last prediction; leaving the feed finalises nothing early ([ADR-0004](adr/0004-define-an-observed-stop-event.md), which dropped the issue's rule of finalising up to `removed_at`) | processor `test_processor_integration.py::test_case08_vanished_trip_finalises_stops_by_their_time_only`, `::test_vanished_trip_that_returns_keeps_its_corrected_time` |
-| 9 | Trip-level `CANCELED` | All known stops `cancelled`; not vanished | processor `test_edge_cases.py::test_case09_cancelled_trip_cancels_every_known_stop` |
+| 9 | Trip-level `CANCELED` | All known stops `cancelled`; arrives as an update, not a tombstone | processor `test_edge_cases.py::test_case09_cancelled_trip_cancels_every_known_stop` |
 | 10 | `SKIPPED` stop | `skipped`; neighbours unaffected | processor `test_edge_cases.py::test_case10_skipped_stop_leaves_its_neighbours_observed` |
 | 11 | `ADDED` trip | Finalised and flagged (excluded from metrics by #29) | processor `test_edge_cases.py::test_case11_added_trip_is_finalised_and_flagged` |
 | 12 | Times past 24:00 (service date the 12th, stops on the 13th) | Correct UTC times; service date and partition stay the 12th | processor `test_edge_cases.py::test_case12_stops_after_midnight_keep_the_service_date` |

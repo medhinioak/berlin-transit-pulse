@@ -2,7 +2,7 @@
 
 Cases 7, 9–15. Each test builds a TripUpdate, parses it as the processor does and finalises
 its stops at a fixed "now" (no database, no clock). The cases that need Postgres or Kafka are
-in test_edge_cases_integration.py.
+in test_processor_integration.py (test_caseNN_…).
 """
 
 from datetime import UTC, date, datetime

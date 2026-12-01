@@ -143,13 +143,15 @@ def offsets_to_commit(messages: Sequence[KafkaMessage]) -> list[TopicPartition]:
     return [TopicPartition(t, p, o + 1) for (t, p), o in sorted(last.items())]
 
 
-def lag(consumer: Consumer) -> int | None:
+def lag(consumer: Consumer, *, ask_broker: bool = True) -> int | None:
     """Return messages behind the end of the assigned partitions, from cached watermarks.
 
-    A partition nothing was consumed from yet has no position: it counts from the group's
-    committed offset, or from the low watermark (auto.offset.reset=earliest) if there is
-    none, so an empty or fully read partition is caught up (#23). None if unknown, e.g. with
-    no partitions assigned during a rebalance, or before the first fetch.
+    A partition nothing was consumed from yet has no position: it counts from where the
+    consumer will start, the group's committed offset, or the low watermark if there is no
+    usable one (auto.offset.reset=earliest), so an empty or fully read partition is caught up
+    (#23). That asks the broker (up to COMMITTED_TIMEOUT_S); with ask_broker=False such a
+    partition makes the lag unknown instead. None if unknown, e.g. with no partitions
+    assigned during a rebalance, or before the first fetch.
     """
     total = 0
     try:
@@ -158,6 +160,8 @@ def lag(consumer: Consumer) -> int | None:
             return None
         positions = consumer.position(assigned)
         unread = [tp for tp in positions if tp.offset < 0]
+        if unread and not ask_broker:
+            return None
         committed = {
             (tp.topic, tp.partition): tp.offset
             for tp in (consumer.committed(unread, timeout=COMMITTED_TIMEOUT_S) if unread else [])
@@ -166,8 +170,10 @@ def lag(consumer: Consumer) -> int | None:
             low, high = consumer.get_watermark_offsets(tp, cached=True)
             start = tp.offset
             if start < 0:
-                # Retention may have deleted past the committed offset: start at low then.
-                start = max(committed.get((tp.topic, tp.partition), -1), low)
+                # No commit, one retention deleted past, or one beyond the end of the log (a
+                # broker that lost its tail): the consumer resets to the low watermark.
+                offset = committed.get((tp.topic, tp.partition), -1)
+                start = offset if 0 <= low <= offset <= high else low
             if start < 0 or high < 0:
                 return None
             total += max(0, high - start)
@@ -316,7 +322,8 @@ def run(
                 raise
             fields["committed"] = False
             fields["commit_error"] = str(exc)
-        fields["lag"] = lag(consumer)
+        # Cheap: no broker call, so the log line never holds up the loop.
+        fields["lag"] = lag(consumer, ask_broker=False)
         fields["batch_ms"] = round((time.monotonic() - started) * 1000)
         warn = fields["skipped_invalid"] or not fields["committed"]
         level = logging.WARNING if warn else logging.INFO
