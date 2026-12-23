@@ -203,7 +203,7 @@ function render(data) {
   coverage.sort((a, b) => rank(MODE_ORDER, a.scope.slice(5)) - rank(MODE_ORDER, b.scope.slice(5)));
   el.coverageRows.replaceChildren(...coverage.map(coverageRow));
   el.coverageWrap.hidden = coverage.length === 0;
-  el.coverageEmpty.hidden = coverage.length > 0 || data.checks.length === 0;
+  el.coverageEmpty.hidden = coverage.length > 0 || data.checks.length === 0 || Boolean(coverageError);
   el.coverageHour.textContent = coverageHourText(coverage);
   el.coverageHour.hidden = coverage.length === 0;
   el.results.hidden = data.checks.length === 0;

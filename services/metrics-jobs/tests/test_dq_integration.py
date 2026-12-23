@@ -337,6 +337,86 @@ def test_volume_against_last_week(jobs: Connection) -> None:
     assert volume.status == "fail"  # 0 trips
 
 
+def volume_result(conn: Connection, run_at: datetime, status: str, value: float) -> None:
+    """Store an earlier volume result."""
+    conn.execute(
+        """INSERT INTO marts.dq_results (run_at, check_name, scope, status, value)
+           VALUES (%s, 'volume', 'all', %s, %s)""",
+        [run_at, status, value],
+    )
+
+
+def test_volume_baseline_skips_failed_results(jobs: Connection) -> None:
+    """An outage in the same hour last week doesn't lower this week's limits."""
+    week_ago = REF - timedelta(days=7)
+    for i in range(6):
+        volume_result(jobs, week_ago.replace(minute=5 * i), "ok", 1000)
+        volume_result(jobs, week_ago.replace(minute=5 * i, second=30), "fail", 0)
+    volume = results(jobs)[("volume", "all")]
+    assert volume.details["baseline_median"] == 1000
+    assert volume.details["baseline_samples"] == 6
+    assert volume.status == "fail"
+
+
+def test_volume_never_passes_zero_trips(jobs: Connection) -> None:
+    """A quiet hour last week (median 0) still fails a run with no trips at all."""
+    week_ago = REF - timedelta(days=7)
+    for i in range(6):
+        volume_result(jobs, week_ago.replace(minute=5 * i), "ok", 0)
+    volume = results(jobs)[("volume", "all")]
+    assert volume.details["baseline_median"] == 0
+    assert volume.threshold == 1
+    assert volume.status == "fail"
+
+
+def test_coverage_drops_lines_no_longer_scheduled(jobs: Connection) -> None:
+    """Recomputed hours lose rows of lines without trips now (a schedule rollback)."""
+    covered_in_the_past(jobs, "dq-gone", "bus", 0)  # in the last complete hour
+    covered_in_the_past(jobs, "dq-old", "bus", 5)  # before the 3 recomputed hours: kept
+    results(jobs)
+    rows = jobs.execute(
+        "SELECT route_id FROM marts.coverage_hourly WHERE hour_start >= '2030-01-01' ORDER BY 1"
+    ).fetchall()
+    assert rows == [("dq-old",)]
+
+
+def test_a_rerun_replaces_the_results_of_its_run(jobs: Connection, tmp_path: Path) -> None:
+    """A result missing from a rerun at the same reference time doesn't linger."""
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    shutil.copy(SQL_DIR / "checks" / "freshness.sql", checks)
+    (checks / "aaa_broken.sql").write_text("SELECT * FROM marts.no_such_table")
+    results(jobs, tmp_path)
+    (checks / "aaa_broken.sql").unlink()
+
+    results(jobs, tmp_path)
+    stored = jobs.execute(
+        "SELECT check_name FROM marts.dq_results WHERE run_at = %s ORDER BY 1", [REF]
+    ).fetchall()
+    assert stored == [("freshness",)]
+
+
+def test_a_malformed_check_fails_alone(jobs: Connection, tmp_path: Path) -> None:
+    """Wrong columns or an unknown status make that check fail; the others are stored."""
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    shutil.copy(SQL_DIR / "checks" / "freshness.sql", checks)
+    (checks / "aaa_columns.sql").write_text("SELECT 'all' AS scope, 'ok' AS status")
+    (checks / "aaa_status.sql").write_text(
+        "SELECT 'all' AS scope, 'warning' AS status, 1.0::float8, 1.0::float8, '{}'::jsonb"
+    )
+
+    res = results(jobs, tmp_path)
+    assert res[("aaa_columns", "all")].status == "fail"
+    assert "5 columns" in res[("aaa_columns", "all")].details["error"]
+    assert res[("aaa_status", "all")].status == "fail"
+    assert "warning" in res[("aaa_status", "all")].details["error"]
+    stored = jobs.execute(
+        "SELECT check_name FROM marts.dq_results WHERE run_at = %s ORDER BY 1", [REF]
+    ).fetchall()
+    assert stored == [("aaa_columns",), ("aaa_status",), ("freshness",)]
+
+
 def test_a_broken_check_fails_alone(jobs: Connection, tmp_path: Path) -> None:
     """A check that errors is recorded as fail with the error; the other checks still run."""
     checks = tmp_path / "checks"

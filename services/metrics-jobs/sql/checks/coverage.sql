@@ -5,7 +5,8 @@
 -- updating the trip. Definition, the 3-trip minimum and the thresholds: ADR-0010.
 --
 -- Writes marts.coverage_hourly for the last 3 complete hours (recomputed on every run, so a
--- missed run or a late finalisation is caught up) and returns one result per mode for the
+-- missed run or a late finalisation is caught up; rows of lines no longer scheduled in them,
+-- after a schedule version change, are deleted) and returns one result per mode for the
 -- last complete hour: fail below 60%, warn below 70%. A line-hour below 70% is a gap: the
 -- site shows no figure for it. The mode limits sit lower than the gap limit so a normal day
 -- stays green (U-Bahn often runs at 65-75%, ADR-0010); a feed outage drops towards 0.
@@ -52,6 +53,15 @@ per_line AS (
         )) AS covered_trips
     FROM scheduled s
     GROUP BY s.hour_start, s.route_id
+),
+-- Disjoint from the upsert below (it touches only lines in per_line), so both can run here.
+removed AS (
+    DELETE FROM marts.coverage_hourly c
+    USING hours h
+    WHERE c.hour_start = h.hour_start
+      AND NOT EXISTS (
+          SELECT 1 FROM per_line p WHERE p.hour_start = c.hour_start AND p.route_id = c.route_id
+      )
 ),
 written AS (
     INSERT INTO marts.coverage_hourly AS c (

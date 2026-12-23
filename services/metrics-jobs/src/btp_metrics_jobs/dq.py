@@ -3,6 +3,7 @@
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,9 @@ INSERT_RESULT = """
 """
 
 DELETE_OLD = "DELETE FROM marts.dq_results WHERE run_at < %s - make_interval(days => %s)"
+# A rerun at the same reference time (always, in fixtures mode) replaces that run's results.
+DELETE_RUN = "DELETE FROM marts.dq_results WHERE run_at = %s"
+STATUSES = ("ok", "warn", "fail")
 
 
 @dataclass(frozen=True)
@@ -95,17 +99,41 @@ def error_result(check_name: str, error: Exception) -> Result:
     return Result(check_name, "all", "fail", None, None, {"error": str(error).strip()})
 
 
+def to_result(name: str, row: tuple[Any, ...]) -> Result:
+    """Turn one row of a check into a Result; raise ValueError if it has the wrong shape."""
+    if len(row) != 5:
+        raise ValueError(
+            f"a check returns 5 columns (scope, status, value, threshold, details), not {len(row)}"
+        )
+    scope, status, value, threshold, details = row
+    if not isinstance(scope, str) or not scope:
+        raise ValueError(f"scope must be a non-empty text, not {scope!r}")
+    if status not in STATUSES:
+        raise ValueError(f"status must be one of {', '.join(STATUSES)}, not {status!r}")
+    for label, number in (("value", value), ("threshold", threshold)):
+        if number is not None and not isinstance(number, (int, float, Decimal)):
+            raise ValueError(f"{label} must be a number or NULL, not {number!r}")
+    if not isinstance(details, dict):
+        raise ValueError(f"details must be a JSON object, not {details!r}")
+    return Result(name, scope, status, _float(value), _float(threshold), details)
+
+
+def _float(number: float | Decimal | None) -> float | None:
+    """Return number as a float, keeping NULL."""
+    return None if number is None else float(number)
+
+
 def run_check(conn: psycopg.Connection[Any], path: Path) -> list[Result]:
-    """Run one check in a savepoint; an error becomes a fail result and is rolled back."""
+    """Run one check in a savepoint; an error or a malformed row becomes a fail result."""
     name = path.stem
     try:
         with conn.transaction():
             conn.execute(f"SET LOCAL statement_timeout = '{CHECK_TIMEOUT}'")
             rows = conn.execute(path.read_text(encoding="utf-8").encode()).fetchall()
-    except psycopg.Error as exc:
+        return [to_result(name, tuple(row)) for row in rows]
+    except (psycopg.Error, ValueError) as exc:
         log.error("check failed to run", extra={"fields": {"check": name, "error": str(exc)}})
         return [error_result(name, exc)]
-    return [Result(name, *row) for row in rows]
 
 
 def run_checks(
@@ -124,6 +152,7 @@ def run_checks(
         if any(added.values()):
             log.info("scheduled trips stored", extra={"fields": {"rows_by_day": added}})
         results = [result for path in files for result in run_check(conn, path)]
+        conn.execute(DELETE_RUN, [run_at])
         with conn.cursor() as cur:
             cur.executemany(
                 INSERT_RESULT,

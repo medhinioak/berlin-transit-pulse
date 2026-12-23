@@ -237,7 +237,7 @@ the latest run at `/v1/status`, and `web/status.html` shows it. Thresholds were 
 | Check | Measures | Warn | Fail |
 | --- | --- | --- | --- |
 | Freshness | Age of the newest feed time the processor applied | > 120 s | > 300 s |
-| Volume | Trips updated in the last 10 minutes, against the median for the same hour of week over 7 days | < 60% | < 30% |
+| Volume | Trips updated in the last 10 minutes, against the median for the same hour of week over 7 days (failed results left out) | < 60% | < 30%, or 0 |
 | Match rate | Today's non-`ADDED` realtime trips found in today's timetable (all VBB) | < 97% | < 90% |
 | Delay plausibility | Share of the last hour's observed stop events with \|delay\| > 3 h | > 0.5% | > 2% |
 | Coverage, per mode | Share of scheduled Berlin trips with live data in the last complete hour, lines with live data in the last 7 days | < 70% | < 60% |

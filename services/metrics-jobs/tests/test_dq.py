@@ -1,5 +1,6 @@
 """Unit tests for dq-run: which checks run, and how an error is recorded."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -39,3 +40,25 @@ def test_error_result_is_a_fail_with_the_message() -> None:
     r = dq.error_result("coverage", RuntimeError("relation does not exist\n"))
     assert (r.check_name, r.scope, r.status, r.value) == ("coverage", "all", "fail", None)
     assert r.details == {"error": "relation does not exist"}
+
+
+def test_to_result_converts_a_well_formed_row() -> None:
+    """Numbers from Postgres (numeric comes back as Decimal) become floats; NULL stays None."""
+    r = dq.to_result("volume", ("all", "warn", Decimal("38"), None, {"unit": "trips"}))
+    assert r == dq.Result("volume", "all", "warn", 38.0, None, {"unit": "trips"})
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        (("all", "ok"), "5 columns"),
+        (("all", "warning", 1.0, 1.0, {}), "warning"),
+        (("", "ok", 1.0, 1.0, {}), "scope"),
+        (("all", "ok", "high", 1.0, {}), "value"),
+        (("all", "ok", 1.0, 1.0, None), "details"),
+    ],
+)
+def test_to_result_rejects_a_malformed_row(row: tuple[object, ...], message: str) -> None:
+    """A row the results table or the status page couldn't take is an error, not a crash."""
+    with pytest.raises(ValueError, match=message):
+        dq.to_result("x", row)

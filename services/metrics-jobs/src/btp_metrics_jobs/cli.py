@@ -72,7 +72,11 @@ def dq_run(settings: MetricsJobsSettings) -> int:
     except FileNotFoundError as exc:
         log.error("%s", exc)
         return 2
-    as_of = reference_time(settings)
+    try:
+        as_of = reference_time(settings)
+    except FileNotFoundError as exc:  # fixtures mode without the recorded fixture set
+        log.error("%s", exc)
+        return 2
     try:
         with connect(settings) as conn:
             if as_of is not None:

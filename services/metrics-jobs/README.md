@@ -125,7 +125,7 @@ a Postgres restart pays for an empty cache; the 500 ms target (#9) holds once wa
 | Check | Value | Warn | Fail |
 | --- | --- | --- | --- |
 | `freshness` | seconds since the newest feed time in `events.trip_state` | > 120 | > 300, no data, or > 60 s ahead |
-| `volume` | trips updated in the last 10 minutes | < 60% of the median for this hour of week over 7 days (< 100 until 6 samples) | < 30% (0) |
+| `volume` | trips updated in the last 10 minutes | < 60% of the median for this Berlin hour of week over 7 days, failed results left out (< 100 until 6 samples) | < 30%, and always at 0 |
 | `match_rate` | share of today's non-`ADDED` realtime trips in `marts.scheduled_trips` | < 97% | < 90% |
 | `delay_plausibility` | share of observed events in the hour ending 10 min ago with \|delay\| > 3 h | > 0.5% | > 2% |
 | `coverage`, one result per mode | share of scheduled Berlin trips with live data in the last complete hour, live lines only | < 70% | < 60% |

@@ -44,8 +44,9 @@ Stale observed and skipped events and `no_data` stops don't count.
   **fail below 60%, warn below 70%**. Lines with no live data in the last 7 days are left out
   and listed (they are still gaps). A mode with only such lines has no result.
 - **Other checks**, every 5 minutes: freshness (age of the newest feed time; warn > 120 s,
-  fail > 300 s), volume (trips updated in 10 min against the median of the same hour of week
-  over 7 days; warn < 60%, fail < 30%; until then warn < 100 trips, fail at 0), match rate
+  fail > 300 s), volume (trips updated in 10 min against the median of the same Berlin hour
+  of week over 7 days, failed results left out; warn < 60%, fail < 30%, always fail at 0;
+  until there are 6 results, warn < 100 trips, fail at 0), match rate
   (today's non-`ADDED` realtime trips in today's timetable; warn < 97%, fail < 90%), delay
   plausibility (share of the last hour's observed events with |delay| > 3 h; warn > 0.5%,
   fail > 2%). The status is the worst check, and `fail` if the checks last ran over 15 minutes
@@ -75,6 +76,10 @@ Stale observed and skipped events and `no_data` stops don't count.
 - The status page is green on a normal day; red means a real outage or broken data.
 - Coverage is kept per line and hour in `marts.coverage_hourly` for #29 and the history
   endpoints (#35).
+- Volume compares Berlin hours of the week, not UTC hours, because traffic follows the local
+  clock (CLAUDE.md keeps Europe/Berlin for display and service days; this is a third, deliberate
+  use). On the night the clocks go forward the 02:00 hour has no samples and falls back to the
+  static minimum; on the night they go back it pools two hours. Both are quiet night hours.
 - Freshness and volume can't be measured after the fact; their limits are the issue's starting
   values, to check against the stored results after a few weeks (a 448 s old header was seen at
   night on 2026-11-19).

@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS marts.dq_results (
 CREATE INDEX IF NOT EXISTS dq_results_check_run_at ON marts.dq_results (check_name, run_at);
 
 -- Coverage per line and hour (ADR-0010): of the Berlin trips scheduled to leave their first
--- stop in the hour, how many have at least one finalised stop event (observed, cancelled or
--- skipped). Hours are clock hours, stored as their start in UTC (Berlin's offset is whole
+-- stop in the hour, how many have live data: a finalised cancelled stop event of any quality,
+-- or a fresh observed or skipped one (stale forecasts don't count). Hours are clock hours, stored as their start in UTC (Berlin's offset is whole
 -- hours, so UTC and Berlin hours share their bounds). judged: at least 3 scheduled trips;
 -- is_gap: judged and coverage below the gap threshold, NULL if not judged.
 -- Kept with the stop events; #29 shows a line-hour without a row, or with is_gap, as a gap.
