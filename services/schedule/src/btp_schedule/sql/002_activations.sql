@@ -75,3 +75,10 @@ CREATE OR REPLACE VIEW schedule.v_routes_by_service_date AS
 CREATE OR REPLACE VIEW schedule.v_stop_times_by_service_date AS
     SELECT p.first_service_date, p.last_service_date, st.*
     FROM schedule.v_version_periods p JOIN schedule.stop_times st USING (version_id);
+-- Calendars by service day, for the trips scheduled on a date (marts.scheduled_trips, #25).
+CREATE OR REPLACE VIEW schedule.v_calendar_by_service_date AS
+    SELECT p.first_service_date, p.last_service_date, c.*
+    FROM schedule.v_version_periods p JOIN schedule.calendar c USING (version_id);
+CREATE OR REPLACE VIEW schedule.v_calendar_dates_by_service_date AS
+    SELECT p.first_service_date, p.last_service_date, cd.*
+    FROM schedule.v_version_periods p JOIN schedule.calendar_dates cd USING (version_id);

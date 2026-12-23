@@ -18,6 +18,7 @@ and `styles.css` are cached for 5 minutes, so force-reload after changing them.
 | `index.html` | Page structure, column notes, VBB attribution (CC-BY 4.0) |
 | `app.js` | Fetches every 60 s (no overlap, paused while the tab is hidden), renders with `textContent` only |
 | `styles.css` | Mobile first (fits 320 px), light and dark, no animation |
+| `status.html`, `status.js` | Data-quality status page (#25): the checks and coverage by mode from [`/v1/status`](../services/metrics-api/README.md#get-v1status), with a plain explanation of each check; linked from the main page footer |
 
 ## States
 

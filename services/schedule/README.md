@@ -5,8 +5,9 @@ of them. Other services read only the `schedule.v_*` views:
 
 - one per table showing the active version, plus `v_active_version` (its id, feed dates and
   activation time), for "now";
-- `v_trips_by_service_date`, `v_routes_by_service_date` and `v_stop_times_by_service_date`,
-  plus `version_for_service_date(d)`, for the version of a given service day (see
+- `v_trips_by_service_date`, `v_routes_by_service_date`, `v_stop_times_by_service_date`,
+  `v_calendar_by_service_date` and `v_calendar_dates_by_service_date`, plus
+  `version_for_service_date(d)`, for the version of a given service day (see
   [below](#staging-activation-and-pruning)).
 
 On the release server two systemd timers run it daily (ADR-0011): `refresh` at 03:30 and

@@ -14,6 +14,12 @@ NOW_BY_MODE = """
     ORDER BY mode
 """
 
+DQ_LATEST = """
+    SELECT run_at, check_name, scope, status, value, threshold, details
+    FROM marts.v_dq_latest
+    ORDER BY check_name, scope
+"""
+
 LATEST_FEED_TS = "SELECT latest_feed_ts FROM marts.v_feed_status"
 
 SET_AS_OF = "SELECT set_config('btp.as_of', %s, false)"
@@ -28,6 +34,12 @@ def now_by_mode(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
     """Return the rows of marts.v_now_by_mode, one per mode."""
     with conn.cursor(row_factory=dict_row) as cur:
         return cur.execute(NOW_BY_MODE).fetchall()
+
+
+def dq_latest(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
+    """Return the results of the latest data-quality run (marts.v_dq_latest)."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(DQ_LATEST).fetchall()
 
 
 def latest_feed_ts(conn: psycopg.Connection[Any]) -> datetime | None:

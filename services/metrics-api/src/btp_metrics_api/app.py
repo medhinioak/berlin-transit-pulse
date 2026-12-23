@@ -1,4 +1,4 @@
-"""FastAPI app: GET /health and GET /v1/now/by-mode over the marts views."""
+"""FastAPI app: GET /health, /v1/now/by-mode and /v1/status over the marts views."""
 
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -15,10 +15,12 @@ from btp_metrics_api import docs, queries
 from btp_metrics_api.models import (
     Health,
     NowByModeResponse,
+    StatusResponse,
     check_health,
     database_unavailable,
     schedule_mismatch,
     shape_now_by_mode,
+    shape_status,
 )
 from btp_metrics_api.settings import ApiSettings, fixture_trip_ids, reference_time
 
@@ -142,6 +144,14 @@ def create_app(settings: ApiSettings) -> FastAPI:
         """Return Berlin trips running now and their current delay, per mode."""
         response.headers["Cache-Control"] = CACHE_CONTROL
         return shape_now_by_mode(queries.now_by_mode(conn), as_of, datetime.now(UTC))
+
+    @app.get("/v1/status", response_model=StatusResponse)
+    def status(
+        conn: Annotated[Connection, Depends(get_connection)], response: Response
+    ) -> StatusResponse:
+        """Return the latest data-quality results and the overall status (ADR-0010)."""
+        response.headers["Cache-Control"] = CACHE_CONTROL
+        return shape_status(queries.dq_latest(conn), as_of, datetime.now(UTC))
 
     return app
 

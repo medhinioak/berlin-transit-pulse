@@ -69,7 +69,8 @@ Check `gh run list -w release.yml` after starting a rollback while another run i
 ## Open a shell on the server
 
 ```bash
-aws ssm start-session --profile btp \
+export AWS_PROFILE=btp    # for terraform too: a prefix on aws alone wouldn't reach the $(…)
+aws ssm start-session \
   --target "$(terraform -chdir=deploy/terraform/release output -raw instance_id)"
 ```
 
@@ -106,10 +107,14 @@ were updated, the Kafka volume and its oldest segments, kernel OOM kills, memory
 machine:
 
 ```bash
-AWS_PROFILE=btp deploy/release/ssm-run.sh \
+export AWS_PROFILE=btp
+deploy/release/ssm-run.sh \
   "$(terraform -chdir=deploy/terraform/release output -raw instance_id)" 300 \
   deploy/release/check-uptime.sh
 ```
+
+Export the profile rather than prefixing the command: `AWS_PROFILE=btp ssm-run.sh "$(terraform …)"`
+runs terraform without it, which fails with `InvalidClientTokenId` and an empty instance id.
 
 Gaps count only successful polls (200 or 304) and include the window's edges, so a feed
 returning errors or collection that stopped before the check shows up. Each deploy recreates
@@ -140,6 +145,7 @@ one-shot container of the deployed release through `deploy/release/run-job.sh`.
 | --- | --- | --- |
 | `btp-schedule-refresh` | daily 03:30, plus up to 15 min | `btp-schedule refresh`: download if changed, import, stage or activate, back up the zip, prune |
 | `btp-schedule-activate` | daily 23:40 | `btp-schedule activate-due`: activate a staged version starting tomorrow |
+| `btp-dq-checks` | every 5 min, 30 s past | `btp-metrics-jobs dq-run`: the data-quality checks ([below](#a-data-quality-check-is-failing)) |
 
 ```bash
 systemctl list-timers 'btp-*'                         # next and last run of each
@@ -152,6 +158,31 @@ Missed runs (the server was off) run at the next boot. A failed run is retried a
 scheduled time. While a deploy runs, or after one failed before recording itself, a job logs
 "deployed release is … not running" and exits 1: the checkout and the deployed images differ.
 The next deploy or scheduled run puts it right. Until monitoring exists (M5), check the journal.
+
+## A data-quality check is failing
+
+The status page (`/status.html`) and `GET /api/v1/status` show the latest run of the five
+checks ([ADR-0010](adr/0010-show-feed-gaps-instead-of-filling-them.md)); the details of each
+result say what it measured. In psql ([Database](#database)):
+
+```sql
+SELECT check_name, scope, status, value, details FROM marts.v_dq_latest ORDER BY 1, 2;
+SELECT run_at, scope, status, round(value::numeric, 3) FROM marts.dq_results
+WHERE check_name = 'coverage' AND run_at > now() - interval '6 hours' ORDER BY run_at DESC;
+```
+
+| Failing | Look at |
+| --- | --- |
+| Overall `fail`, "the checks last ran N minutes ago" | The timer: `systemctl status btp-dq-checks`, `journalctl -u btp-dq-checks --since -1h`. Every result then is old, not wrong |
+| A check with `details.error` | The SQL failed (timeout 60 s, missing table after a migration). The error text is in the result and the journal; the other checks still ran |
+| Freshness | Ingest and the processor: `dc logs --tail=50 ingest stop-event-processor`. A 304 for a long time or HTTP errors mean the feed; check VBB's [news feed](https://production.gtfsrt.vbb.de/news.atom.xml). A big processor lag means a backlog |
+| Volume | Same as freshness, and the time: low volume at night or on holidays is real if the 7-day median comes from ordinary days |
+| Match rate | The schedule version: `dc run --rm --no-deps -T schedule-import btp-schedule status`. Usually a timetable change that wasn't activated (ADR-0023) |
+| Delay plausibility | `SELECT trip_id, delay_s FROM events.stop_events WHERE abs(delay_s) > 10800 ORDER BY finalised_at DESC LIMIT 20;`: one operator sending bad delays, or a feed bug. Record it in troubleshooting.md |
+| Coverage, one mode | `details.gap_lines` names the lines. All lines of a mode at 0 means an operator stopped sending; a few lines usually means stale predictions. `marts.coverage_hourly` has the history per line |
+
+A failing check doesn't stop collection or change stored data. Record new causes in
+[troubleshooting](troubleshooting.md).
 
 ## Database
 

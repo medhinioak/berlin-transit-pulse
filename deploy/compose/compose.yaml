@@ -187,6 +187,8 @@ services:
 
   # One-shot: creates or replaces the marts views (services/metrics-jobs/sql/views/) as
   # btp_metrics_jobs, then exits 0. Waits up to 60 s for the processor to create events.*.
+  # The data-quality checks run in this service too: on the server from btp-dq-checks.timer
+  # (`run-job.sh … metrics-jobs-apply btp-metrics-jobs dq-run`), locally with `make dq-run`.
   metrics-jobs-apply:
     build:
       context: ../..
@@ -196,6 +198,13 @@ services:
       BTP_SERVICE_NAME: metrics-jobs
       BTP_PG_HOST: postgres
       BTP_PG_METRICS_JOBS_PASSWORD: ${BTP_PG_METRICS_JOBS_PASSWORD:-dev_metrics_jobs}
+      # dq-run's reference time (ADR-0019), as for the processor and metrics-api.
+      BTP_FEED_MODE: ${BTP_FEED_MODE:-fixtures}
+      BTP_FIXTURE_SET: ${BTP_FIXTURE_SET:-rush-hour}
+      BTP_AS_OF: ${BTP_AS_OF:-}
+      BTP_FIXTURES_DIR: /fixtures
+    volumes:
+      - ../../fixtures/vbb-rt:/fixtures/vbb-rt:ro
     depends_on:
       schedule-import:
         condition: service_completed_successfully

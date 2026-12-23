@@ -1,0 +1,15 @@
+# Data-quality checks: freshness, volume, match rate, delay plausibility, coverage (#25,
+# ADR-0010); results in marts.dq_results. Started by btp-dq-checks.timer; installed by
+# deploy/release/deploy.sh (ADR-0011).
+[Unit]
+Description=btp: data-quality checks
+Documentation=https://github.com/medhinioak/berlin-transit-pulse/blob/main/docs/runbook.md
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/btp/repo/deploy/release/run-job.sh dq-checks metrics-jobs-apply btp-metrics-jobs dq-run
+# A run takes seconds (up to ~15 s on the first run of a service day); this only catches a
+# hang, well before the next start.
+TimeoutStartSec=4min

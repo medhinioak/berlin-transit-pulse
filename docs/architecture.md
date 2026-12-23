@@ -68,8 +68,8 @@ proof of concept differ only in their Terraform.
 | [`ingest`](../services/ingest/README.md) | Polling, diffing, raw snapshots | VBB feed → Kafka `trip-updates`; S3 | **Built** (#6, #7, #19): poll, validate, diff, publish; raw snapshot to S3 every 5 min |
 | [`stop-event-processor`](../services/stop-event-processor/README.md) | Turning predictions into finalised stop events | Kafka → Postgres `events` | **Built** (#8, #22, #23): latest prediction per trip and stop, idempotent; finalised stop events every minute after a grace window (ADR-0004); edge cases tested ([testing](testing.md#edge-cases-23)) |
 | [`schedule`](../services/schedule/README.md) | Static GTFS import, versions, Berlin and mode flags | VBB static zip → Postgres `schedule` | **Built** (#5, #24): versioned import with atomic swap; daily refresh, staging before the start date, activation on the eve, version per service day, pruning, zip backup |
-| [`metrics-jobs`](../services/metrics-jobs/README.md) | Metric models, data-quality checks, Parquet export | Postgres `events`, `schedule` → Postgres `marts`; S3 | **Started** (#9): two plain SQL views. Data quality M3 (#25), metrics M3 (#29), dbt M4 (#32), Parquet M4 (#34) |
-| [`metrics-api`](../services/metrics-api/README.md) | Read-only HTTP API for the UI | Postgres `marts` (read-only role) | **Built** (#9): `/health`, `/v1/now/by-mode`. History endpoints: planned M4 (#35) |
+| [`metrics-jobs`](../services/metrics-jobs/README.md) | Metric models, data-quality checks, Parquet export | Postgres `events`, `schedule` → Postgres `marts`; S3 | **Started** (#9, #25): plain SQL views and the data-quality checks (`dq-run` every 5 minutes). Metrics M3 (#29), dbt M4 (#32), Parquet M4 (#34) |
+| [`metrics-api`](../services/metrics-api/README.md) | Read-only HTTP API for the UI | Postgres `marts` (read-only role) | **Built** (#9, #25): `/health`, `/v1/now/by-mode`, `/v1/status`. History endpoints: planned M4 (#35) |
 | [`web`](../web/) | Static, mobile-first commuter UI | metrics-api, through CloudFront | **Started** (#10): one live page (plain HTML, CSS, JS) served by nginx in compose, `/api/` proxied to metrics-api. In the release, CloudFront serves it from S3 (#17), uploaded by every deploy (#18). Full UI M4 (#36, #37, #38) |
 | `libs/common` | Settings, JSON logging, fixture loading | n/a | **Built** |
 
@@ -89,7 +89,7 @@ ADR is planned, the row says which; accepted ADRs are linked.
 | **History** | Nightly export of finalised stop events to Parquet in S3, partitioned by date and mode; DuckDB for analysis and charts. *Planned ADR-0007* | Iceberg, Athena, Redshift | Cheap and portable, and it is the archive that survives a shutdown. No ACID table format, which is fine for append-only daily files |
 | **Transformation** | `dbt-core` with `dbt-postgres` for hourly and daily aggregates, with dbt tests (M4). Plain SQL views until then | Hand-written SQL scripts; Spark | Modelling and testing discipline at low cost. One more tool to maintain. Falls back to plain SQL if the schedule slips ([cut list](plan.md#cut-list)) |
 | **Orchestration** | systemd timers on the host: dbt runs, Parquet export, GTFS refresh, backups. [ADR-0011](adr/0011-orchestrate-batch-jobs-with-systemd-timers-on-the-host.md); **Built** for the GTFS refresh (#24) | Airflow, Dagster, Step Functions | Fits in 2 GB and is easy to explain. No UI: job status is visible through metrics and alarms |
-| **Data quality** | Checks on every poll and every hour, results stored and shown on a status page ([below](#data-quality)). *Planned ADR-0010* | Great Expectations, Soda | Lightweight and specific to this feed. Hand-written, so each check needs a test |
+| **Data quality** | Five SQL checks every 5 minutes, results stored and shown on a status page ([below](#data-quality)). **Built** (#25), [ADR-0010](adr/0010-show-feed-gaps-instead-of-filling-them.md) | Great Expectations, Soda | Lightweight and specific to this feed. Hand-written, so each check needs a test |
 | **Monitoring and alerts** | App metrics to CloudWatch (within the free allowance of 10 custom metrics), alarms to email through SNS, healthchecks.io dead-man's switch for the poller, Kafka consumer lag as a metric | Prometheus and Grafana on the box (too much RAM) | Nearly free and AWS-native. Less visual than Grafana, so the status page is the human-facing view |
 | **API** | FastAPI, read-only, serving precomputed aggregates with cache headers | Querying raw events per request | Fast and cheap; CloudFront absorbs traffic spikes. `/api/*` through CloudFront to nginx on the server, port 80 open to CloudFront only: **Built** in M2 (#17, [ADR-0021](adr/0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md)) |
 | **Dashboard** | Mobile-first static frontend on S3 and CloudFront: line search, "Right now vs normal", hour-by-weekday heatmap, network overview | Grafana as the public UI; Streamlit | A UI built for commuters rather than analysts, at the price of more frontend work. CloudFront in front of S3 **Built** in M2 (#17, [ADR-0021](adr/0021-serve-the-site-through-cloudfront-with-an-s3-origin-and-a-cloudfront-only-ec2-origin.md)) |
@@ -228,20 +228,32 @@ live-mode readings on the server (#20, 2026-11-24 to 2026-11-30).
 
 ## Data quality
 
-Checks run on every poll and every hour. Results are stored and shown on a status page
-(#25, M3).
+**Built** (#25, [ADR-0010](adr/0010-show-feed-gaps-instead-of-filling-them.md)). A systemd timer
+runs `btp-metrics-jobs dq-run` every 5 minutes. Each check is one SQL file in
+`services/metrics-jobs/sql/checks/`; results go to `marts.dq_results` (14 days), the API serves
+the latest run at `/v1/status`, and `web/status.html` shows it. Thresholds were calibrated on
+24 hours of live data on 2026-12-23.
 
-| Check | Threshold |
-| --- | --- |
-| Feed age | Under 2 minutes |
-| Entity count | Within the expected range for that hour |
-| Schedule match rate | At least 95% of trips matched to the schedule |
-| Delay plausibility | Between −10 and +180 minutes |
-| Duplicate keys | None |
+| Check | Measures | Warn | Fail |
+| --- | --- | --- | --- |
+| Freshness | Age of the newest feed time the processor applied | > 120 s | > 300 s |
+| Volume | Trips updated in the last 10 minutes, against the median for the same hour of week over 7 days (failed results left out) | < 60% | < 30%, or 0 |
+| Match rate | Today's non-`ADDED` realtime trips found in today's timetable (all VBB) | < 97% | < 90% |
+| Delay plausibility | Share of the last hour's observed stop events with \|delay\| > 3 h | > 0.5% | > 2% |
+| Coverage, per mode | Share of scheduled Berlin trips with live data in the last complete hour, lines with live data in the last 7 days | < 70% | < 60% |
 
-The 2-minute feed age is a starting value: a header 448 s old was seen at night on 2026-11-19
-([troubleshooting](troubleshooting.md#feed-header-several-minutes-old-at-night)). Tune it with
-24/7 data before alerting on it. The same checks run in CI on the recorded fixtures.
+**Coverage** is also stored per line and hour in `marts.coverage_hourly`. A trip has live data if
+it has a cancelled stop event, or a fresh observed or skipped one (stale forecasts don't
+count). A line-hour with at least 3 scheduled trips and coverage below 70% is a **gap**: the
+site shows no figure for it (#29). About 17% of line-hours were gaps on the calibration day,
+U-Bahn about a third, mostly because of stale predictions. Ferries, trams 87 and 88 and a few
+bus lines send no live data at all.
+
+The overall status is the worst check, or `fail` when the checks last ran more than 15
+minutes ago. Alarms on it come with CloudWatch (#26). Freshness and volume can't be measured
+after the fact, so their limits are still the starting values: a feed header 448 s old was seen
+at night on 2026-11-19
+([troubleshooting](troubleshooting.md#feed-header-several-minutes-old-at-night)).
 
 ## Observability and alerting
 
@@ -250,7 +262,8 @@ The 2-minute feed age is a starting value: a header 448 s old was seen at night 
 - **Metrics and alarms (M3):** application metrics to CloudWatch, alarms to email through SNS
   (#26). Alarms: feed stale, schedule match rate dropped, consumer lag, disk and memory.
 - **Dead-man's switch (M3):** healthchecks.io notices when the poller stops (#27).
-- **Status page (M3):** the human-facing view of data-quality results and per-mode coverage.
+- **Status page:** `/status.html`, the human-facing view of data-quality results and per-mode
+  coverage (#25).
 - **Health endpoint:** `/health` on the API returns 503 when the database is unreachable or the
   newest feed data is older than 5 minutes.
 

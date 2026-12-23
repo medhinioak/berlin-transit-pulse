@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Automatic checks of the live Berlin transit data: freshness, volume, timetable match, delay plausibility and coverage.">
+  <title>Data status – Berlin transit right now</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="status.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Data status</h1>
+    <p class="lede">
+      The live data is checked automatically every 5 minutes. When a check fails, figures
+      based on that data are shown as gaps, not as numbers.
+    </p>
+
+    <p id="status" class="status" role="status">Loading the latest checks…</p>
+    <p id="updated" class="updated" hidden>
+      Last checked at <time id="run-time"></time> Berlin time (<span id="run-age"></span>).
+    </p>
+
+    <div id="results" hidden>
+      <div class="table-wrap" role="region" aria-labelledby="checks-caption" tabindex="0">
+        <table>
+          <caption id="checks-caption">Checks</caption>
+          <thead>
+            <tr>
+              <th scope="col">Check</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">Value</th>
+              <th scope="col" class="after-num">Limits</th>
+            </tr>
+          </thead>
+          <tbody id="check-rows"></tbody>
+        </table>
+      </div>
+
+      <h2 id="coverage-heading">Coverage by mode</h2>
+      <p id="coverage-hour" class="updated" hidden></p>
+      <div id="coverage-wrap" class="table-wrap" role="region" aria-labelledby="coverage-caption" tabindex="0">
+        <table>
+          <caption id="coverage-caption">Share of scheduled trips with live data</caption>
+          <thead>
+            <tr>
+              <th scope="col">Mode</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">Coverage</th>
+              <th scope="col" class="num">Trips with data</th>
+              <th scope="col" class="after-num">Gap lines</th>
+            </tr>
+          </thead>
+          <tbody id="coverage-rows"></tbody>
+        </table>
+      </div>
+      <p id="coverage-empty" class="empty" hidden>
+        Fewer than 3 trips were scheduled for every mode in the last complete hour, so coverage
+        isn't judged. That is normal late at night.
+      </p>
+
+      <h2>What the checks mean</h2>
+      <dl class="notes">
+        <dt>Freshness</dt>
+        <dd>Time since the newest live update was processed. VBB publishes every few seconds;
+          a long silence means the feed or our pipeline has stopped.</dd>
+        <dt>Volume</dt>
+        <dd>Trips updated in the last 10 minutes, compared with the same hour a week earlier.
+          In the first week, a fixed minimum is used instead.</dd>
+        <dt>Timetable match</dt>
+        <dd>Share of today's live trips that are in today's timetable. A low share means the
+          live feed and the timetable we use no longer fit together, e.g. after a timetable change.</dd>
+        <dt>Delay plausibility</dt>
+        <dd>Share of stops in the last hour with a delay of more than 3 hours. A few are real;
+          many point to broken data.</dd>
+        <dt>Coverage</dt>
+        <dd>For the last complete hour, the share of trips scheduled in Berlin that have live
+          data for at least one stop. Each line is judged separately once it has at least 3
+          trips in the hour; a line with less than 70% coverage is a gap for that hour. A
+          cancellation counts as live data; a forecast the feed stopped updating doesn't. Lines
+          with no live data in the last 7 days (ferries and a few others send none) are gaps but
+          left out of their mode's figure, so a mode with only such lines isn't listed.</dd>
+      </dl>
+      <p class="notes-caveat">
+        OK: within limits. Warning: worth a look. Failing: the data can't be trusted.
+        A dash means there is no value.
+      </p>
+    </div>
+  </main>
+
+  <footer>
+    <p><a href="./">Berlin transit right now</a></p>
+    <p>
+      Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH,
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>.
+      <a href="https://www.vbb.de/vbb-services/api-open-data/">VBB open data</a>.
+    </p>
+    <p>
+      <a href="https://github.com/medhinioak/berlin-transit-pulse">Source code on GitHub</a>
+    </p>
+  </footer>
+</body>
+</html>

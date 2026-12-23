@@ -3,7 +3,13 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from btp_metrics_api.models import ATTRIBUTION, check_health, schedule_mismatch, shape_now_by_mode
+from btp_metrics_api.models import (
+    ATTRIBUTION,
+    check_health,
+    schedule_mismatch,
+    shape_now_by_mode,
+    shape_status,
+)
 
 NOW = datetime(2026, 11, 19, 10, 0, tzinfo=UTC)
 COMPUTED = datetime(2026, 11, 19, 9, 59, 58, tzinfo=UTC)
@@ -133,3 +139,56 @@ def test_schedule_without_active_version() -> None:
     reason = schedule_mismatch(None, 0, 172, "evening")
     assert reason is not None
     assert reason.startswith("no active schedule has 0 of the 172 trips")
+
+
+RUN_AT = datetime(2026, 11, 19, 9, 55, 30, tzinfo=UTC)
+
+
+def dq_row(check: str, status: str, scope: str = "all") -> dict[str, Any]:
+    """Return a marts.v_dq_latest row."""
+    return {
+        "run_at": RUN_AT,
+        "check_name": check,
+        "scope": scope,
+        "status": status,
+        "value": 1.0,
+        "threshold": 0.7,
+        "details": {"direction": "below", "warn": 0.85, "fail": 0.7},
+    }
+
+
+def test_status_is_the_worst_check() -> None:
+    """One failing scope makes the whole status fail; warn beats ok."""
+    rows = [dq_row("freshness", "ok"), dq_row("coverage", "warn", "mode:bus")]
+    assert shape_status(rows, None, NOW).status == "warn"
+    rows.append(dq_row("coverage", "fail", "mode:tram"))
+    body = shape_status(rows, None, NOW).model_dump(mode="json")
+    assert body["status"] == "fail"
+    assert body["reason"] is None
+    assert body["as_of"] == "2026-11-19T09:55:30Z"
+    assert [c["scope"] for c in body["checks"]] == ["all", "mode:bus", "mode:tram"]
+    assert body["attribution"] == ATTRIBUTION
+
+
+def test_status_without_results_is_unknown() -> None:
+    """Before the first run there is nothing to show, and the page says so."""
+    body = shape_status([], None, NOW).model_dump(mode="json")
+    assert body["status"] == "unknown"
+    assert body["checks"] == []
+    assert body["reason"]
+
+
+def test_status_fails_when_the_checks_stop() -> None:
+    """Results older than 15 minutes mean the checks stopped: fail, keep the old results."""
+    rows = [dq_row("freshness", "ok")]
+    assert shape_status(rows, None, RUN_AT + timedelta(minutes=15)).status == "ok"
+    late = shape_status(rows, None, RUN_AT + timedelta(minutes=16))
+    assert late.status == "fail"
+    assert late.reason == "the checks last ran 16 minutes ago"
+    assert len(late.checks) == 1
+
+
+def test_status_age_uses_the_pinned_reference_time() -> None:
+    """In fixtures mode the run time is the recording time: not stale against as_of."""
+    rows = [dq_row("freshness", "ok")]
+    assert shape_status(rows, RUN_AT, NOW + timedelta(days=30)).status == "ok"
