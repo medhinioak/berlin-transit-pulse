@@ -97,6 +97,22 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     }
   }
 
+  # Nightly pg_dumps (#28, deploy/release/backup.sh): 30 days of restore points (31 to 32
+  # objects with the rounding above). backups/gtfs/ is kept: one small zip per timetable
+  # version, needed to restore the schedule data.
+  rule {
+    id     = "expire-postgres-backups"
+    status = "Enabled"
+
+    filter {
+      prefix = "backups/postgres/"
+    }
+
+    expiration {
+      days = 30
+    }
+  }
+
   # The instance cannot abort uploads itself (no s3:AbortMultipartUpload); this cleans up.
   rule {
     id     = "abort-incomplete-multipart-uploads"

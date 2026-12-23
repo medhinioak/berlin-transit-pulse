@@ -43,7 +43,8 @@ cannot delete, and it cannot overwrite a backup (see below). The account ID in t
 | --- | --- | --- | --- | --- |
 | `btp-data-…` | `raw/vbb-rt/` | Raw feed snapshots, one every 5 minutes (#19) | 14 days (S3 runs expiry at midnight UTC, so 14–15 days) | Instance role |
 | `btp-data-…` | `history/` | Parquet stop events (M3/M4) | Kept | Not decided yet |
-| `btp-data-…` | `backups/` | Nightly `pg_dump` (#28) | Kept for now; #28 decides retention | Instance role |
+| `btp-data-…` | `backups/postgres/` | Nightly `pg_dump` (#28, [runbook](../../../docs/runbook.md#backups)) | 30 days | Instance role |
+| `btp-data-…` | `backups/gtfs/` | Imported static GTFS zips (#24) | Kept | Instance role |
 | `btp-web-…` | | Static site; CloudFront reads it through Origin Access Control (#17), not a website endpoint | Replaced on deploy | CD role (#18) |
 
 Incomplete multipart uploads in both buckets are aborted after 1 day. The instance role
@@ -185,8 +186,9 @@ If cloud-init failed, the reason is in `/var/log/cloud-init-output.log`.
 
 ## Don't replace the instance casually
 
-Postgres and Kafka data live on the root volume, which is deleted with the instance. Until
-backups exist (#28, M3), replacing the instance loses all collected data. So
+Postgres and Kafka data live on the root volume, which is deleted with the instance. Replacing
+it loses the data collected since the last nightly backup (#28), and restoring takes a
+manual procedure ([runbook](../../../docs/runbook.md#restore)). So
 `lifecycle { ignore_changes = [ami, user_data] }` stops a new Amazon Linux AMI from forcing a
 replacement, and `disable_api_termination` stops termination from the console or the API. If a
 plan still says `aws_instance.server must be replaced`, stop and find out why: other attributes

@@ -131,7 +131,8 @@ uploads below exist ([release README](../deploy/terraform/release/README.md#buck
 | --- | --- | --- | --- |
 | `btp-data-<account-id>-eu-north-1/raw/vbb-rt/` | One feed snapshot every 5 minutes (about 2.3 MB each) | 14 days, by lifecycle rule (about 9 GB stored) | **Built** (#16 bucket and lifecycle rule, #19 uploads) |
 | `btp-data-<account-id>-eu-north-1/history/` | Finalised stop events as Parquet, partitioned by date and mode | Kept; grows about 1–3 GB per month | Planned (M3/M4) |
-| `btp-data-<account-id>-eu-north-1/backups/` | Nightly `pg_dump`; existing keys can't be overwritten | Kept for now; #28 decides retention | Bucket and write guard **Built** (#16); dumps planned (#28) |
+| `btp-data-<account-id>-eu-north-1/backups/postgres/` | Nightly `pg_dump` of `events` and the schedule bookkeeping; existing keys can't be overwritten ([runbook](runbook.md#backups)) | 30 days, by lifecycle rule | **Built** (#16 bucket and write guard, #28 dumps) |
+| `btp-data-<account-id>-eu-north-1/backups/gtfs/` | Each imported static GTFS zip, to restore the schedule data | Kept (one per timetable version) | **Built** (#24) |
 | `btp-web-<account-id>-eu-north-1` | Static site, served by CloudFront | Replaced on deploy | Bucket, CloudFront and upload on deploy **Built** (#16, #17, #18) |
 
 Terraform state lives in its own bucket (#13).
@@ -267,7 +268,7 @@ at night on 2026-11-19
 - **Health endpoint:** `/health` on the API returns 503 when the database is unreachable or the
   newest feed data is older than 5 minutes.
 
-The [runbook](runbook.md) covers deploy, roll back, logs, the 13 December timetable change and shut down; restore follows with backups (#28).
+The [runbook](runbook.md) covers deploy, roll back, logs, the 13 December timetable change, backups and restore, and shut down.
 
 ## Security and access
 

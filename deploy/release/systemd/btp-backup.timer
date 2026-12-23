@@ -1,0 +1,12 @@
+# Daily at 02:15 Europe/Berlin, before the schedule refresh at 03:30 (which prunes and
+# vacuums). A run missed while the server was off runs at the next boot (Persistent); a second
+# run on the same UTC day finds the object and does nothing. Installed by deploy/release/deploy.sh.
+[Unit]
+Description=btp: nightly database backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target
