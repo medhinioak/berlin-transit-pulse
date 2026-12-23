@@ -72,7 +72,8 @@ make up         # Kafka, Postgres and all services, offline: replays recorded sn
 open http://localhost:8080   # the live page (or visit it in a browser)
 ```
 
-The API is at http://localhost:8000 (`/v1/now/by-mode`, OpenAPI docs at `/docs`). `make down`
+The API is at http://localhost:8000 (`/v1/now/by-mode`, `/v1/status`, OpenAPI docs at `/docs`);
+the data-quality status page is http://localhost:8080/status.html. `make down`
 stops the stack and keeps its data. The first `make up` builds the images, so it takes a few
 minutes; values appear a few seconds after it returns.
 

@@ -106,6 +106,40 @@ Delays are in seconds. `Cache-Control: public, max-age=30`.
 (fixtures mode, one mode shown). `as_of` is the pinned reference time, or in live mode the
 database time the rows were computed. With no running trips, `modes` is empty.
 
+### `GET /v1/status`
+
+The latest run of the data-quality checks, from `marts.v_dq_latest`
+([checks and thresholds](../metrics-jobs/README.md#data-quality-checks),
+[ADR-0010](../../docs/adr/0010-show-feed-gaps-instead-of-filling-them.md)). Always 200;
+`status` is the worst check, `fail` with a `reason` if the checks last ran more than 15 minutes
+before now (or `as_of` in fixtures mode), `unknown` if they never ran. A mode whose lines all
+lack live data has no coverage result. `Cache-Control: public, max-age=30`. `web/status.html`
+shows it.
+
+```json
+{
+  "status": "warn",
+  "reason": null,
+  "as_of": "2026-12-23T10:15:30Z",
+  "attribution": "Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH, CC-BY 4.0",
+  "checks": [
+    {
+      "check": "coverage",
+      "scope": "mode:ubahn",
+      "status": "warn",
+      "value": 0.66,
+      "threshold": 0.6,
+      "details": {"direction": "below", "warn": 0.7, "fail": 0.6, "unit": "share",
+                  "hour_start": "2026-12-23T09:00:00Z", "scheduled_trips": 112,
+                  "covered_trips": 74, "lines_judged": 9, "gap_lines": ["U2", "U8"],
+                  "lines_without_live_data": []}
+    }
+  ]
+}
+```
+
+(one check shown; the values are an illustration of the shape, not a measurement).
+
 ## Code
 
 | File | What |

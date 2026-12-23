@@ -33,7 +33,9 @@ Terms used across the documentation and the code.
 | **Grace window** | The wait after a stop time before its stop event is finalised, so late updates can still arrive. 10 minutes |
 | **Prediction lead** | How long before the stop time its last prediction was sent (`observed_time − last_feed_ts`). Negative when the feed reported the time after the stop |
 | **Stale prediction** | A stop event whose last prediction was sent more than 2 minutes before the stop time: the feed stopped updating it, so the time is a forecast, not a report. Flagged `quality = stale`, not dropped |
-| **Coverage** | The share of expected data actually received for an hour and mode. Hours below a threshold are shown as gaps |
+| **Coverage** | For a line and clock hour, the share of scheduled Berlin trips with live data: a cancelled stop event, or a fresh observed or skipped one. Stale forecasts don't count ([ADR-0010](adr/0010-show-feed-gaps-instead-of-filling-them.md)) |
+| **Gap** | A line-hour with at least 3 scheduled trips and coverage below 70%. The site shows no figure for it, rather than one built on too little data |
+| **Data-quality check** | One of five automatic checks run every 5 minutes (freshness, volume, match rate, delay plausibility, coverage), each `ok`, `warn` or `fail`. Shown on the status page and at `/v1/status` |
 | **Live indicator** | A "right now" figure such as the current delay by mode. It is not a reliability metric |
 
 ## Engineering
