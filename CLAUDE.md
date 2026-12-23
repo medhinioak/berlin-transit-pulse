@@ -24,9 +24,11 @@ Keep this list true to the Makefile (`make help` lists every target).
 - Schedule versions: uv run btp-schedule status | import [--file PATH] [--activate] | activate ID
   | refresh | activate-due (services/schedule/README.md). On the server they run from systemd
   timers in deploy/release/systemd/ (ADR-0011): systemctl list-timers 'btp-*'
-- Marts views: uv run btp-metrics-jobs apply-sql (services/metrics-jobs/README.md). API: make up
-  serves http://localhost:8000 (/docs, /health, /v1/now/by-mode; services/metrics-api/README.md).
-  Web page: make up serves http://localhost:8080 (web/, nginx; deploy/compose/README.md)
+- Marts views: uv run btp-metrics-jobs apply-sql; data-quality checks once: make dq-run
+  (services/metrics-jobs/README.md, ADR-0010; the server runs them every 5 min). API: make up
+  serves http://localhost:8000 (/docs, /health, /v1/now/by-mode, /v1/status;
+  services/metrics-api/README.md). Web: make up serves http://localhost:8080 and
+  /status.html (web/, nginx; deploy/compose/README.md)
 - Tests: make test (unit, with coverage; one test:
   uv run pytest services/ingest/tests/test_smoke.py::test_package_imports)
 - Integration tests: make test-integration (needs make up)

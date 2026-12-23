@@ -94,8 +94,9 @@ changing their defaults changes the definition and needs a new ADR.
   after-the-fact update for many stops. Longer (30+ minutes): the feed may already have dropped
   the trip, and the "last hour" figures lag more. 10 minutes is the default from #22, to be
   revisited if the live check shows many stops still changing after it.
-- **Drop stale events:** hides feed outages instead of showing them. #25 counts them for
-  coverage; #29 decides whether metrics use them.
+- **Drop stale events:** hides feed outages instead of showing them. Coverage (#25,
+  ADR-0010) doesn't count them as live data, so they show up as gaps; #29 decides whether
+  metrics use them.
 - **Update finalised rows when a later prediction arrives:** figures already shown would change
   and replays would no longer give the same table.
 - **A separate finaliser service or a systemd timer:** needs its own role with write access to

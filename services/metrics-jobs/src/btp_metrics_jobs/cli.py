@@ -1,4 +1,4 @@
-"""Command line: btp-metrics-jobs apply-sql."""
+"""Command line: btp-metrics-jobs apply-sql | dq-run."""
 
 import argparse
 import logging
@@ -11,7 +11,8 @@ from psycopg import errors
 from pydantic import ValidationError
 
 from btp_common.logging import configure_logging
-from btp_metrics_jobs.settings import MetricsJobsSettings
+from btp_metrics_jobs import dq
+from btp_metrics_jobs.settings import MetricsJobsSettings, reference_time
 
 log = logging.getLogger(__name__)
 
@@ -64,11 +65,44 @@ def connect(settings: MetricsJobsSettings) -> psycopg.Connection[object]:
     )
 
 
+def dq_run(settings: MetricsJobsSettings) -> int:
+    """Run the data-quality checks once; 1 if a check or the database failed, else 0."""
+    try:
+        files = dq.check_files(settings.metrics_sql_dir)
+    except FileNotFoundError as exc:
+        log.error("%s", exc)
+        return 2
+    try:
+        as_of = reference_time(settings)
+    except FileNotFoundError as exc:  # fixtures mode without the recorded fixture set
+        log.error("%s", exc)
+        return 2
+    try:
+        with connect(settings) as conn:
+            if as_of is not None:
+                conn.execute("SELECT set_config('btp.as_of', %s, false)", [as_of.isoformat()])
+            run_at, results = dq.run_checks(conn, files)
+    except psycopg.Error as exc:
+        log.error("dq-run failed", extra={"fields": {"error": str(exc).strip()}})
+        return 1
+    for r in results:
+        level = logging.INFO if r.status == "ok" else logging.WARNING
+        fields = {"check": r.check_name, "scope": r.scope, "status": r.status, "value": r.value}
+        log.log(level, "check", extra={"fields": fields})
+    errors = sum(1 for r in results if "error" in r.details)
+    log.info(
+        "dq-run done",
+        extra={"fields": {"run_at": run_at.isoformat(), "results": len(results), "errors": errors}},
+    )
+    return 1 if errors else 0
+
+
 def _parser() -> argparse.ArgumentParser:
     """Build the argument parser."""
     parser = argparse.ArgumentParser(prog="btp-metrics-jobs", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("apply-sql", help="create or replace the marts views in sql/views/")
+    commands.add_parser("dq-run", help="run the data-quality checks in sql/checks/ once")
     return parser
 
 
@@ -81,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"btp-metrics-jobs: invalid settings:\n{exc}", file=sys.stderr)
         return 2
     configure_logging(settings)
+    if args.command == "dq-run":
+        return dq_run(settings)
     if args.command == "apply-sql":
         try:
             files = view_files(settings.metrics_sql_dir)

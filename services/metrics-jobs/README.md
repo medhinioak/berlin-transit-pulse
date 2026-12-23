@@ -1,7 +1,8 @@
 # metrics-jobs
 
-Owns everything in the Postgres schema `marts`. For now that is two plain SQL views, applied
-by `btp-metrics-jobs apply-sql` as `btp_metrics_jobs`. dbt models replace the plain SQL in M4.
+Owns everything in the Postgres schema `marts`: plain SQL views and tables applied by
+`btp-metrics-jobs apply-sql`, and the data-quality checks run by `btp-metrics-jobs dq-run`
+([below](#data-quality-checks)), both as `btp_metrics_jobs`. dbt models replace the plain SQL in M4.
 metrics-api reads `marts` through the read-only role `btp_api`; nothing else writes here.
 
 Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH, CC-BY 4.0
@@ -12,6 +13,7 @@ Data: VBB Verkehrsverbund Berlin-Brandenburg GmbH, CC-BY 4.0
 ```sh
 make up                                  # compose runs it once as metrics-jobs-apply
 uv run btp-metrics-jobs apply-sql        # on the host, against the compose stack
+make dq-run                              # the data-quality checks once (the server: every 5 min)
 ```
 
 `apply-sql` applies every `sql/views/*.sql` in name order, in one transaction: all of them or
@@ -110,6 +112,52 @@ a Postgres restart pays for an empty cache; the 500 ms target (#9) holds once wa
   on `trip_state` are sequential scans. They take ~20 ms at ~80k rows (one day) and grow with
   every day kept. Retention or an index on `trip_state` (processor schema) comes before it
   matters.
+
+## Data-quality checks
+
+`dq-run` runs every `sql/checks/*.sql` in name order and writes the results to
+`marts.dq_results` in one transaction, at the reference time `btp.as_of` or `now()`
+(ADR-0019). On the server the `btp-dq-checks` timer runs it every 5 minutes, 30 s past
+(`deploy/release/systemd/`). Results are kept 14 days; metrics-api serves the latest run
+(`marts.v_dq_latest`) at `/v1/status`. Definitions and the reasons for each threshold:
+[ADR-0010](../../docs/adr/0010-show-feed-gaps-instead-of-filling-them.md).
+
+| Check | Value | Warn | Fail |
+| --- | --- | --- | --- |
+| `freshness` | seconds since the newest feed time in `events.trip_state` | > 120 | > 300, no data, or > 60 s ahead |
+| `volume` | trips updated in the last 10 minutes | < 60% of the median for this Berlin hour of week over 7 days, failed results left out (< 100 until 6 samples) | < 30%, and always at 0 |
+| `match_rate` | share of today's non-`ADDED` realtime trips in `marts.scheduled_trips` | < 97% | < 90% |
+| `delay_plausibility` | share of observed events in the hour ending 10 min ago with \|delay\| > 3 h | > 0.5% | > 2% |
+| `coverage`, one result per mode | share of scheduled Berlin trips with live data in the last complete hour, live lines only | < 70% | < 60% |
+
+- **Coverage** also writes `marts.coverage_hourly`, one row per line and hour, recomputed for
+  the last 3 complete hours on every run (finalisation needs 15 minutes after the hour). A trip
+  has live data if it has a cancelled stop event, or a fresh observed or skipped one.
+  `judged`: at least 3 scheduled trips; `is_gap`: judged and below 70%. Lines with no live data
+  in the last 7 days are left out of the mode result and listed in
+  `details.lines_without_live_data`.
+- **Scheduled trips**: before the checks, `dq-run` stores each service day's trips once in
+  `marts.scheduled_trips` (today and the two days before; `marts.compute_scheduled_trips(d)`),
+  and again if the day's schedule version changed. Kept 14 days.
+- A check that errors or runs over 60 s is recorded as `fail` with `details.error`; the
+  others still run, and `dq-run` exits 1. Exit 2: no check files.
+
+**Adding a check:** add `sql/checks/<name>.sql`; the file name is the check name. It is one
+statement returning rows of `scope` (`'all'` or e.g. `'mode:bus'`), `status` (`ok`, `warn`,
+`fail`), `value`, `threshold` (the fail limit) and `details` (jsonb with `direction`, `warn`,
+`fail` and `unit`, which the status page shows). Read "now" from `btp.as_of` like the others,
+add an integration test with a broken input that makes it fail, record its thresholds in an
+ADR, and describe it in `web/status.html`.
+
+## Calibration
+
+`sql/calibration/dq_calibration.sql` measures, on the live data of the last 24 hours, what
+the data-quality checks would report: the spread of each value, how many line-hours a gap
+threshold of 60%, 70% or 80% would make, and how many hours each mode would fall below a
+range of limits. It is read-only (temporary tables, `ROLLBACK`) and runs on the server as the
+superuser; the command is in the file. Before the script is deployed, pipe it through
+`deploy/release/ssm-run.sh` in a heredoc to `dc exec -T postgres psql -U postgres -d btp -f -`.
+Rerun it before changing a threshold (ADR-0010).
 
 ## Tests
 
