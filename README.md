@@ -10,6 +10,11 @@ line, stop and hour, for buses, trams, the U-Bahn, the S-Bahn and regional train
 
 **Live: <https://d2zw9mnfn5xyia.cloudfront.net>**
 
+[![The live page: running trips, average delay, share off schedule and cancellations today, per mode](docs/images/live-page.png)](https://d2zw9mnfn5xyia.cloudfront.net)
+
+*The live page: trips running in Berlin right now and their current delay, per mode. A live
+indicator, not yet a punctuality rate.*
+
 **Status: [v0.2](https://github.com/medhinioak/berlin-transit-pulse/releases/tag/v0.2), collecting live data 24/7 in AWS.** One server polls
 VBB's feed every 30 seconds around the clock, and the page shows the current delay by mode. It
 is a live indicator, not yet a punctuality rate: reliability metrics come with M3. The first
