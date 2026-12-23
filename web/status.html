@@ -77,7 +77,10 @@
         <dt>Coverage</dt>
         <dd>For the last complete hour, the share of trips scheduled in Berlin that have live
           data for at least one stop. Each line is judged separately once it has at least 3
-          trips in the hour; a line with less than 70% coverage is a gap for that hour.</dd>
+          trips in the hour; a line with less than 70% coverage is a gap for that hour. A
+          cancellation counts as live data; a forecast the feed stopped updating doesn't. Lines
+          with no live data in the last 7 days (ferries and a few others send none) are gaps but
+          left out of their mode's figure, so a mode with only such lines isn't listed.</dd>
       </dl>
       <p class="notes-caveat">
         OK: within limits. Warning: worth a look. Failing: the data can't be trusted.

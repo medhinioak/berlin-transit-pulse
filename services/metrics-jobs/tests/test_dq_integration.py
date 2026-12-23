@@ -102,15 +102,21 @@ def schedule(conn: Connection, trips: list[tuple[str, str, str, datetime]]) -> N
 
 
 def stop_event(
-    conn: Connection, trip_id: str, seq: int, status: str, observed: datetime, delay: int | None
+    conn: Connection,
+    trip_id: str,
+    seq: int,
+    status: str,
+    observed: datetime,
+    delay: int | None,
+    quality: str = "fresh",
 ) -> None:
     """Write one finalised stop event of D."""
     conn.execute(
         """INSERT INTO events.stop_events
            (trip_id, service_date, stop_sequence, observed_time, observed_kind, delay_s, status,
             last_feed_ts, prediction_lead_s, quality, trip_relationship)
-           VALUES (%s, %s, %s, %s, 'departure', %s, %s, %s, 0, 'fresh', 'SCHEDULED')""",
-        [trip_id, D, seq, observed, delay, status, observed],
+           VALUES (%s, %s, %s, %s, 'departure', %s, %s, %s, 0, %s, 'SCHEDULED')""",
+        [trip_id, D, seq, observed, delay, status, observed, quality],
     )
 
 
@@ -155,7 +161,7 @@ def test_gtfs_time_counts_from_noon_minus_12h() -> None:
 
 
 def test_coverage_per_line_and_mode(jobs: Connection, processor: Connection) -> None:
-    """A trip counts once it has any observed, cancelled or skipped stop event."""
+    """A trip counts once it has a cancelled, or a fresh observed or skipped, stop event."""
     schedule(
         jobs,
         [
@@ -163,6 +169,7 @@ def test_coverage_per_line_and_mode(jobs: Connection, processor: Connection) -> 
             ("dq-bus-2", "dq-b1", "bus", at(15)),
             ("dq-bus-3", "dq-b1", "bus", at(25)),
             ("dq-bus-4", "dq-b1", "bus", at(35)),
+            ("dq-bus-9", "dq-b1", "bus", at(45)),
             ("dq-bus-5", "dq-b2", "bus", at(10)),
             ("dq-bus-6", "dq-b2", "bus", at(20)),
             ("dq-bus-7", "dq-b2", "bus", at(30)),
@@ -176,6 +183,9 @@ def test_coverage_per_line_and_mode(jobs: Connection, processor: Connection) -> 
     stop_event(processor, "dq-bus-1", 2, "observed", at(8), 60)  # one trip, counted once
     stop_event(processor, "dq-bus-2", 1, "cancelled", at(15), None)
     stop_event(processor, "dq-bus-3", 3, "no_data", at(30), None)  # no_data alone: not covered
+    # Stale alone: a forecast the feed stopped updating, not live data. Not covered.
+    stop_event(processor, "dq-bus-4", 1, "observed", at(36), 0, quality="stale")
+    stop_event(processor, "dq-bus-4", 2, "skipped", at(38), None, quality="stale")
     for trip in ("dq-bus-5", "dq-bus-6", "dq-bus-7", "dq-tram-1"):
         stop_event(processor, trip, 1, "skipped", at(31), None)
 
@@ -189,14 +199,14 @@ def test_coverage_per_line_and_mode(jobs: Connection, processor: Connection) -> 
             [HOUR],
         )
     }
-    assert lines["dq-b1"] == (4, 2, 0.5, True, True)  # below 70%: a gap
+    assert lines["dq-b1"] == (5, 2, 0.4, True, True)  # below 70%: a gap
     assert lines["dq-b2"] == (3, 3, 1.0, True, False)
     assert lines["dq-t1"] == (2, 1, 0.5, False, None)  # under 3 trips: not judged
 
     bus = res[("coverage", "mode:bus")]
-    assert bus.value == pytest.approx(5 / 7)  # 2 of 4 and 3 of 3
-    assert bus.status == "warn"  # under 85%, not under 70%
-    assert bus.threshold == 0.70
+    assert bus.value == pytest.approx(5 / 8)  # 2 of 5 and 3 of 3
+    assert bus.status == "warn"  # under 70%, not under 60%
+    assert bus.threshold == 0.60
     assert bus.details["gap_lines"] == ["DQ-B1"]
     assert bus.details["lines_judged"] == 2
     assert ("coverage", "mode:tram") not in res  # 2 trips: not judged
@@ -209,6 +219,61 @@ def test_coverage_per_line_and_mode(jobs: Connection, processor: Connection) -> 
         [REF],
     ).fetchone()
     assert count == (1,)
+
+
+def covered_in_the_past(conn: Connection, route_id: str, mode: str, hours_ago: int) -> None:
+    """Store an earlier coverage row in which the line had live data."""
+    conn.execute(
+        """INSERT INTO marts.coverage_hourly VALUES (%s, %s, %s, %s, 3, 3, 1.0, true, false, %s)""",
+        [HOUR - timedelta(hours=hours_ago), route_id, route_id.upper(), mode, REF],
+    )
+
+
+def test_coverage_stale_cancellations_and_lines_without_live_data(
+    jobs: Connection, processor: Connection
+) -> None:
+    """Stale cancellations count; lines with no live data for 7 days stay out of the mode check."""
+    schedule(
+        jobs,
+        [
+            ("dq-c-1", "dq-c1", "bus", at(5)),
+            ("dq-c-2", "dq-c1", "bus", at(15)),
+            ("dq-c-3", "dq-c1", "bus", at(25)),
+            # Live 2 days ago, nothing now: judged, a gap.
+            ("dq-c-4", "dq-c4", "bus", at(5)),
+            ("dq-c-5", "dq-c4", "bus", at(15)),
+            ("dq-c-6", "dq-c4", "bus", at(25)),
+            # Last live 8 days ago: left out of the mode check, still a gap for the line.
+            ("dq-c-7", "dq-c5", "bus", at(5)),
+            ("dq-c-8", "dq-c5", "bus", at(15)),
+            ("dq-c-9", "dq-c5", "bus", at(25)),
+            # Never live: no result for the mode at all.
+            ("dq-f-1", "dq-f1", "ferry", at(5)),
+            ("dq-f-2", "dq-f1", "ferry", at(15)),
+            ("dq-f-3", "dq-f1", "ferry", at(25)),
+        ],
+    )
+    covered_in_the_past(jobs, "dq-c4", "bus", 48)
+    covered_in_the_past(jobs, "dq-c5", "bus", 8 * 24)
+    # Announced once, never updated: still a cancellation, so covered.
+    stop_event(processor, "dq-c-1", 1, "cancelled", at(5), None, quality="stale")
+    stop_event(processor, "dq-c-2", 1, "observed", at(16), 30)
+
+    res = results(jobs)
+
+    gaps = dict(
+        jobs.execute(
+            "SELECT route_id, is_gap FROM marts.coverage_hourly WHERE hour_start = %s", [HOUR]
+        ).fetchall()
+    )
+    assert gaps == {"dq-c1": True, "dq-c4": True, "dq-c5": True, "dq-f1": True}
+
+    bus = res[("coverage", "mode:bus")]
+    assert bus.value == pytest.approx(2 / 6)  # dq-c1 (2 of 3) and dq-c4 (0 of 3)
+    assert bus.status == "fail"
+    assert bus.details["gap_lines"] == ["DQ-C1", "DQ-C4"]
+    assert bus.details["lines_without_live_data"] == ["DQ-C5"]
+    assert ("coverage", "mode:ferry") not in res
 
 
 def test_delay_plausibility(jobs: Connection, processor: Connection) -> None:

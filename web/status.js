@@ -146,7 +146,10 @@ function coverageRow(c) {
       ? `${integer.format(d.covered_trips)} of ${integer.format(d.scheduled_trips)}`
       : NO_VALUE;
   // Lines judged and below the gap threshold: their figures for the hour are gaps.
-  const gaps = Array.isArray(d.gap_lines) && d.gap_lines.length ? d.gap_lines.join(", ") : "none";
+  const gapList = Array.isArray(d.gap_lines) && d.gap_lines.length ? d.gap_lines.join(", ") : "none";
+  // Lines without live data for 7 days: gaps too, but left out of the mode's figure.
+  const silent = Array.isArray(d.lines_without_live_data) ? d.lines_without_live_data : [];
+  const gaps = silent.length ? `${gapList}; no live data for 7 days: ${silent.join(", ")}` : gapList;
   tr.append(
     headerCell(MODE_LABELS.get(mode) ?? mode),
     statusCell(c.status, d),

@@ -1,11 +1,17 @@
 -- coverage: per line and hour, the share of Berlin trips scheduled to leave their first stop
--- in the hour that have at least one finalised stop event (observed, cancelled or skipped).
--- Definition, the 3-trip minimum and the 70% gap threshold: ADR-0010.
+-- in the hour that have live data: at least one cancelled stop event, or a fresh observed or
+-- skipped one. Stale observed and skipped events (a forecast the feed stopped updating,
+-- ADR-0004) don't count; a cancellation does, as the feed announces it once and then stops
+-- updating the trip. Definition, the 3-trip minimum and the thresholds: ADR-0010.
 --
 -- Writes marts.coverage_hourly for the last 3 complete hours (recomputed on every run, so a
 -- missed run or a late finalisation is caught up) and returns one result per mode for the
--- last complete hour: fail below 70% (the hour is a gap), warn below 85%. A mode with fewer
--- than 3 scheduled trips in the hour isn't judged and has no result.
+-- last complete hour: fail below 60%, warn below 70%. A line-hour below 70% is a gap: the
+-- site shows no figure for it. The mode limits sit lower than the gap limit so a normal day
+-- stays green (U-Bahn often runs at 65-75%, ADR-0010); a feed outage drops towards 0.
+-- The mode result leaves out lines without live data in the last 7 days (some operators send
+-- none: ferries, some trams); they stay gaps in coverage_hourly and are listed in details.
+-- A mode with fewer than 3 scheduled trips on its other lines isn't judged and has no result.
 --
 -- "Complete" leaves 15 minutes for finalisation (10-minute grace window plus sweeps,
 -- ADR-0004): at 15:14 the last complete hour is 13:00-14:00, at 15:15 it is 14:00-15:00.
@@ -41,7 +47,8 @@ per_line AS (
         count(*) FILTER (WHERE EXISTS (
             SELECT 1 FROM events.stop_events e
             WHERE e.trip_id = s.trip_id AND e.service_date = s.service_date
-              AND e.status IN ('observed', 'cancelled', 'skipped')
+              AND (e.status = 'cancelled'
+                   OR (e.status IN ('observed', 'skipped') AND e.quality = 'fresh'))
         )) AS covered_trips
     FROM scheduled s
     GROUP BY s.hour_start, s.route_id
@@ -70,31 +77,50 @@ written AS (
         computed_at = excluded.computed_at
     RETURNING c.*
 ),
+-- Lines with live data in the last 7 days: in the hours computed now, or in stored ones.
+live_lines AS (
+    SELECT route_id FROM per_line WHERE covered_trips > 0
+    UNION
+    SELECT c.route_id
+    FROM marts.coverage_hourly c CROSS JOIN ref
+    WHERE c.hour_start >= ref.last_hour - interval '7 days'
+      AND c.hour_start < ref.last_hour - interval '2 hours'
+      AND c.covered_trips > 0
+),
 per_mode AS (
     SELECT
         w.mode,
         min(w.hour_start) AS hour_start,
-        sum(w.scheduled_trips) AS scheduled_trips,
-        sum(w.covered_trips) AS covered_trips,
-        count(*) FILTER (WHERE w.judged) AS lines_judged,
+        coalesce(sum(w.scheduled_trips) FILTER (WHERE l.route_id IS NOT NULL), 0)
+            AS scheduled_trips,
+        coalesce(sum(w.covered_trips) FILTER (WHERE l.route_id IS NOT NULL), 0)
+            AS covered_trips,
+        count(*) FILTER (WHERE w.judged AND l.route_id IS NOT NULL) AS lines_judged,
         coalesce(
-            jsonb_agg(w.line ORDER BY w.line) FILTER (WHERE w.is_gap), '[]'::jsonb
-        ) AS gap_lines
-    FROM written w CROSS JOIN ref
+            jsonb_agg(w.line ORDER BY w.line) FILTER (WHERE w.is_gap AND l.route_id IS NOT NULL),
+            '[]'::jsonb
+        ) AS gap_lines,
+        coalesce(
+            jsonb_agg(w.line ORDER BY w.line) FILTER (WHERE l.route_id IS NULL), '[]'::jsonb
+        ) AS lines_without_live_data
+    FROM written w
+    CROSS JOIN ref
+    LEFT JOIN live_lines l ON l.route_id = w.route_id
     WHERE w.hour_start = ref.last_hour
     GROUP BY w.mode
 )
 SELECT
     'mode:' || mode AS scope,
-    CASE WHEN covered_trips::double precision / scheduled_trips < 0.70 THEN 'fail'
-         WHEN covered_trips::double precision / scheduled_trips < 0.85 THEN 'warn'
+    CASE WHEN covered_trips::double precision / scheduled_trips < 0.60 THEN 'fail'
+         WHEN covered_trips::double precision / scheduled_trips < 0.70 THEN 'warn'
          ELSE 'ok' END AS status,
     covered_trips::double precision / scheduled_trips AS value,
-    0.70::double precision AS threshold,
+    0.60::double precision AS threshold,
     jsonb_build_object(
-        'direction', 'below', 'warn', 0.85, 'fail', 0.70, 'unit', 'share',
+        'direction', 'below', 'warn', 0.70, 'fail', 0.60, 'unit', 'share',
         'hour_start', hour_start, 'scheduled_trips', scheduled_trips,
-        'covered_trips', covered_trips, 'lines_judged', lines_judged, 'gap_lines', gap_lines
+        'covered_trips', covered_trips, 'lines_judged', lines_judged, 'gap_lines', gap_lines,
+        'lines_without_live_data', lines_without_live_data
     ) AS details
 FROM per_mode
 WHERE scheduled_trips >= 3;

@@ -1,6 +1,8 @@
 -- Calibrates the data-quality thresholds (#25 step 4, ADR-0010) on the release server's live
 -- data: the spread of each check's value over 24 hours, and how many line-hours each coverage
--- threshold would turn into gaps. Not run by apply-sql or dq-run.
+-- threshold would turn into gaps. Coverage (ADR-0010) counts cancellations and fresh observed or
+-- skipped events; fresh_only and incl_stale show the stricter and looser alternatives.
+-- Not run by apply-sql or dq-run.
 -- Needs none of the marts objects; writes only temporary tables and ends in ROLLBACK.
 -- Runs as the superuser because it reads the schedule tables directly (the by_service_date
 -- views cost seconds per trip lookup). On the server, with dc from docs/runbook.md:
@@ -59,14 +61,17 @@ LEFT JOIN LATERAL (
 ANALYZE sched;
 
 -- One row per Berlin trip starting in the window, with what the feed gave for it.
+-- covered (ADR-0010): a cancelled event, or a fresh observed or skipped one.
 CREATE TEMP TABLE trip_cov AS
 SELECT s.*, date_trunc('hour', s.first_departure, 'UTC') AS hour_start,
-       e.any_event, e.any_fresh, e.any_incl_no_data
+       e.any_live, e.any_fresh, e.any_event, e.any_incl_no_data
 FROM sched s CROSS JOIN w
 LEFT JOIN LATERAL (
-    SELECT bool_or(x.status IN ('observed', 'cancelled', 'skipped')) AS any_event,
+    SELECT bool_or(x.status = 'cancelled'
+                   OR (x.status IN ('observed', 'skipped') AND x.quality = 'fresh')) AS any_live,
            bool_or(x.status IN ('observed', 'cancelled', 'skipped') AND x.quality = 'fresh')
                AS any_fresh,
+           bool_or(x.status IN ('observed', 'cancelled', 'skipped')) AS any_event,
            count(*) > 0 AS any_incl_no_data
     FROM events.stop_events x
     WHERE x.trip_id = s.trip_id AND x.service_date = s.service_date
@@ -75,10 +80,16 @@ WHERE s.in_berlin AND s.first_departure >= w.t0 AND s.first_departure < w.t1;
 
 CREATE TEMP TABLE line_hours AS
 SELECT hour_start, route_id, max(line) AS line, max(mode) AS mode, count(*) AS scheduled,
-       count(*) FILTER (WHERE any_event) AS covered,
-       count(*) FILTER (WHERE any_fresh) AS covered_fresh,
+       count(*) FILTER (WHERE any_live) AS covered,
+       count(*) FILTER (WHERE any_fresh) AS covered_fresh_only,
+       count(*) FILTER (WHERE any_event) AS covered_incl_stale,
        count(*) FILTER (WHERE any_incl_no_data) AS covered_any_status
 FROM trip_cov GROUP BY hour_start, route_id;
+
+-- Lines with live data in the window. The check looks back 7 days; 24 hours is close enough
+-- here (a line with none in 24 hours almost always has none in 7 days).
+CREATE TEMP TABLE live_lines AS
+SELECT DISTINCT route_id FROM line_hours WHERE covered > 0;
 
 \echo '== Window and data volume'
 SELECT t0, t1, (SELECT count(*) FROM trip_cov) AS berlin_trips_scheduled,
@@ -87,45 +98,55 @@ SELECT t0, t1, (SELECT count(*) FROM trip_cov) AS berlin_trips_scheduled,
        (SELECT min(finalised_at) FROM events.stop_events) AS first_stop_event_finalised
 FROM w;
 
-\echo '== Coverage of judged line-hours (>= 3 scheduled trips), by mode. cov = observed, cancelled or skipped; fresh = same, fresh events only; any = also no_data'
+\echo '== Lines without live data in the window (left out of the mode check)'
+SELECT mode, count(DISTINCT route_id) AS lines, string_agg(DISTINCT line, ', ') AS line_names,
+       sum(scheduled) AS scheduled_trips
+FROM line_hours WHERE route_id NOT IN (SELECT route_id FROM live_lines)
+GROUP BY mode ORDER BY mode;
+
+\echo '== Judged line-hours (>= 3 trips) of live lines, by mode. cov = ADR-0010; fresh_only = no stale cancellations; incl_stale = any stale event too'
 SELECT coalesce(mode, 'ALL') AS mode, count(*) AS line_hours,
-       round(min(covered::numeric / scheduled), 3) AS min,
        round(percentile_cont(0.05) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS p5,
        round(percentile_cont(0.5) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS median,
-       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS p95,
        count(*) FILTER (WHERE covered::float / scheduled < 0.6) AS gaps_60,
        count(*) FILTER (WHERE covered::float / scheduled < 0.7) AS gaps_70,
        count(*) FILTER (WHERE covered::float / scheduled < 0.8) AS gaps_80,
-       count(*) FILTER (WHERE covered_fresh::float / scheduled < 0.7) AS gaps_70_fresh_only,
-       count(*) FILTER (WHERE covered_any_status::float / scheduled < 0.7) AS gaps_70_incl_no_data
-FROM line_hours WHERE scheduled >= 3
+       count(*) FILTER (WHERE covered_fresh_only::float / scheduled < 0.7) AS gaps_70_fresh_only,
+       count(*) FILTER (WHERE covered_incl_stale::float / scheduled < 0.7) AS gaps_70_incl_stale
+FROM line_hours
+WHERE scheduled >= 3 AND route_id IN (SELECT route_id FROM live_lines)
 GROUP BY ROLLUP (mode) ORDER BY mode NULLS LAST;
 
-\echo '== Coverage per mode and hour (the mode-level check): distribution over the 24 hours'
+\echo '== Mode check per hour, live lines only: hours below each candidate threshold'
 WITH mh AS (
-    SELECT mode, hour_start, sum(scheduled) AS scheduled, sum(covered) AS covered
-    FROM line_hours GROUP BY mode, hour_start HAVING sum(scheduled) >= 3
+    SELECT mode, hour_start, sum(covered)::float / sum(scheduled) AS cov
+    FROM line_hours WHERE route_id IN (SELECT route_id FROM live_lines)
+    GROUP BY mode, hour_start HAVING sum(scheduled) >= 3
 )
-SELECT mode, count(*) AS hours,
-       round(min(covered::numeric / scheduled), 3) AS min,
-       round(percentile_cont(0.05) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS p5,
-       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS median,
-       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY covered::float / scheduled)::numeric, 3) AS p95,
-       count(*) FILTER (WHERE covered::float / scheduled < 0.70) AS hours_below_70,
-       count(*) FILTER (WHERE covered::float / scheduled < 0.85) AS hours_below_85
-FROM mh GROUP BY mode ORDER BY mode;
+SELECT coalesce(mode, 'ALL') AS mode, count(*) AS hours,
+       round(min(cov)::numeric, 3) AS min,
+       round(percentile_cont(0.05) WITHIN GROUP (ORDER BY cov)::numeric, 3) AS p5,
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY cov)::numeric, 3) AS median,
+       count(*) FILTER (WHERE cov < 0.60) AS lt_60, count(*) FILTER (WHERE cov < 0.65) AS lt_65,
+       count(*) FILTER (WHERE cov < 0.70) AS lt_70, count(*) FILTER (WHERE cov < 0.75) AS lt_75,
+       count(*) FILTER (WHERE cov < 0.80) AS lt_80, count(*) FILTER (WHERE cov < 0.85) AS lt_85,
+       count(*) FILTER (WHERE cov < 0.90) AS lt_90
+FROM mh GROUP BY ROLLUP (mode) ORDER BY mode NULLS LAST;
 
-\echo '== Coverage by Berlin hour of day, all modes (night hours are the weak ones?)'
+\echo '== Coverage by Berlin hour of day, all modes, live lines only'
 SELECT to_char(hour_start AT TIME ZONE 'Europe/Berlin', 'HH24') AS berlin_hour,
        sum(scheduled) AS scheduled, round(sum(covered)::numeric / sum(scheduled), 3) AS coverage,
-       round(sum(covered_fresh)::numeric / sum(scheduled), 3) AS coverage_fresh_only,
+       round(sum(covered_fresh_only)::numeric / sum(scheduled), 3) AS fresh_only,
+       round(sum(covered_incl_stale)::numeric / sum(scheduled), 3) AS incl_stale,
        count(*) FILTER (WHERE scheduled >= 3 AND covered::float / scheduled < 0.7) AS gap_lines_70
-FROM line_hours GROUP BY 1 ORDER BY 1;
+FROM line_hours WHERE route_id IN (SELECT route_id FROM live_lines)
+GROUP BY 1 ORDER BY 1;
 
-\echo '== The 15 judged line-hours with the lowest coverage'
+\echo '== The 15 judged line-hours of live lines with the lowest coverage'
 SELECT hour_start AT TIME ZONE 'Europe/Berlin' AS berlin_hour, mode, line, scheduled, covered,
-       covered_fresh, covered_any_status
-FROM line_hours WHERE scheduled >= 3
+       covered_fresh_only, covered_incl_stale
+FROM line_hours
+WHERE scheduled >= 3 AND route_id IN (SELECT route_id FROM live_lines)
 ORDER BY covered::float / scheduled, scheduled DESC LIMIT 15;
 
 \echo '== delay_plausibility per hour: share of observed events with a delay, |delay| > 3 h'
@@ -161,6 +182,13 @@ LEFT JOIN sched s ON s.trip_id = ts.trip_id AND s.service_date = ts.service_date
 WHERE ts.schedule_relationship <> 'ADDED'
   AND ts.service_date IN (SELECT DISTINCT service_date FROM sched)
 GROUP BY 1 ORDER BY 1;
+
+\echo '== Stop events in the window by status and quality (are early-announced cancellations stale?)'
+SELECT e.status, e.quality, count(*) AS events
+FROM events.stop_events e CROSS JOIN w
+WHERE e.service_date IN (SELECT DISTINCT service_date FROM sched)
+  AND e.observed_time >= w.t0 AND e.observed_time < w.t1
+GROUP BY 1, 2 ORDER BY 1, 2;
 
 \echo '== Trips updated per 10 minutes now (volume check value); history isn''t stored, see the note'
 SELECT count(*) AS trips_updated_last_10_min FROM events.trip_state
