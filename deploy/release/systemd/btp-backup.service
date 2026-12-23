@@ -1,0 +1,17 @@
+# Nightly pg_dump of events and the schedule bookkeeping to s3://<data bucket>/backups/postgres/
+# (#28; docs/runbook.md#backups). Started by btp-backup.timer; installed by
+# deploy/release/deploy.sh (ADR-0011). Runs on the host: pg_dump inside the postgres container,
+# the upload with the instance role.
+[Unit]
+Description=btp: nightly database backup to S3
+Documentation=https://github.com/medhinioak/berlin-transit-pulse/blob/main/docs/runbook.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/btp/repo/deploy/release/backup.sh
+# A dump takes minutes, after waiting up to 5 min for Postgres at boot or up to an hour near
+# Berlin midnight (backup.sh); this only catches a hang.
+TimeoutStartSec=120min

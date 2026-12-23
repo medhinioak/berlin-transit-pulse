@@ -44,6 +44,9 @@ Keep this list true to the Makefile (`make help` lists every target).
   [-f sha=<sha on main>]. Server shell, logs, timers, 13 Dec check: docs/runbook.md.
   48 h unattended-collection report: deploy/release/ssm-run.sh <instance-id> 300
   deploy/release/check-uptime.sh (maintainer, AWS_PROFILE=btp)
+- Backups: nightly deploy/release/backup.sh on the server (btp-backup.timer, 02:15). Restore a
+  dump locally: scripts/restore_backup.sh DUMP (compose project btp-restore, runs beside make up;
+  docs/runbook.md#restore)
 - Terraform: make tf-validate STACK=bootstrap (no credentials; init -backend=false, fmt, validate).
   make tf-plan STACK=… is for the maintainer. Never apply from here (deploy/terraform/README.md)
 - GitHub: use the gh CLI for issues, PRs and CI
@@ -161,7 +164,7 @@ Keep this list true to the Makefile (`make help` lists every target).
   and `dc up` only with `--no-build`. There is no SSH; everything goes through SSM.
 - Disk, not memory, limits the server: the 30 GB volume fills in about 7 weeks from 2026-11-30
   (events.stop_predictions has no retention until #22; numbers in ADR-0022). Replacing the instance
-  loses all Postgres and Kafka data until backups exist (#28).
+  loses the Postgres data since the last nightly backup and all of Kafka (restore: docs/runbook.md).
 - The instance role can write and list S3 raw/ and backups/, never read or delete. Listing
   needs the trailing slash (`s3://…/raw/`), and writes to backups/ need
   `aws s3api put-object --if-none-match '*'` (deploy/terraform/release/README.md).

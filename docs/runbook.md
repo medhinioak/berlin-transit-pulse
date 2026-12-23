@@ -146,6 +146,7 @@ one-shot container of the deployed release through `deploy/release/run-job.sh`.
 | `btp-schedule-refresh` | daily 03:30, plus up to 15 min | `btp-schedule refresh`: download if changed, import, stage or activate, back up the zip, prune |
 | `btp-schedule-activate` | daily 23:40 | `btp-schedule activate-due`: activate a staged version starting tomorrow |
 | `btp-dq-checks` | every 5 min, 30 s past | `btp-metrics-jobs dq-run`: the data-quality checks ([below](#a-data-quality-check-is-failing)) |
+| `btp-backup` | daily 02:15 | `deploy/release/backup.sh`: `pg_dump` to S3 ([Backups](#backups)). Runs on the host, not through `run-job.sh` |
 
 ```bash
 systemctl list-timers 'btp-*'                         # next and last run of each
@@ -194,6 +195,184 @@ The Postgres roles get their passwords from the env file **on the first start on
 (`postgres/init/`). A new value in SSM reaches `/opt/btp/.env` on the next deploy, but the role
 keeps the old password and the service then fails to log in. To rotate one, set the new password
 with `ALTER ROLE … PASSWORD …` in psql, then redeploy.
+
+## Backups
+
+Every night at 02:15 Europe/Berlin, `btp-backup.timer` runs
+[`deploy/release/backup.sh`](../deploy/release/backup.sh) (#28). It dumps:
+
+- every table and partition of `events` (trip state, predictions, finalised stop events);
+- `schedule.versions` and `schedule.version_activations`, the schedule bookkeeping.
+
+It doesn't dump the schedule data tables, which are re-imported from
+`backups/gtfs/<version_id>.zip` (one per timetable version, kept), or `marts`, which
+metrics-jobs rebuilds from events.
+
+1. `pg_dump -Fc -Z 6` runs inside the postgres container and writes to
+   `/var/tmp/btp-backup/<date>.dump` on the host. It refuses to start with less free disk than
+   twice the last dump.
+2. `pg_restore --list` reads the dump back. It must hold the data of the `events` tables and both
+   schedule tables, or the job fails and nothing is uploaded.
+3. `aws s3api put-object --if-none-match '*'` uploads it to
+   `s3://<data bucket>/backups/postgres/<YYYY-MM-DD>.dump` (UTC date). A listing then checks the
+   stored size. The local file is deleted.
+
+`pg_dump` reads one consistent snapshot while collection goes on. Its lock on
+`events.stop_events` would pause finalisation if the dump ran across Berlin midnight, when the
+processor creates the next partition. So a run started between 23:30 and 00:30 (by hand, or
+caught up at boot) waits until 00:30. A run caught up at boot also waits up to 5 minutes for
+Postgres to be ready. A dump over 5 GiB fails: a single upload takes no more, and the
+script would then need multipart uploads (each dump is a full copy of the stop events kept until
+the M4 export).
+
+A second run on the same UTC day finds the object and does nothing, because `backups/` can't be
+overwritten. A lifecycle rule deletes dumps after 30 days (31–32 objects). Any failed step
+fails the unit. Point-in-time recovery isn't possible: a restore loses everything since the last
+dump.
+
+Check last night's:
+
+```bash
+journalctl -u btp-backup --since yesterday   # "dump ok: … bytes", "uploaded s3://…"
+systemctl status btp-backup                  # result of the last run
+systemctl start btp-backup                   # run now (does nothing if today's exists)
+/opt/btp/repo/deploy/release/backup.sh --now # an extra dump, <date>T<HHMMSS>Z.dump
+```
+
+Or from your machine (the instance role can list but not read):
+
+```bash
+export AWS_PROFILE=btp
+B=$(terraform -chdir=deploy/terraform/release output -raw data_bucket_name)
+aws s3 ls "s3://$B/backups/postgres/" | tail -n 3   # date, time (UTC), size
+```
+
+A dump taken during a deploy can fail when Postgres restarts. If so, run `systemctl start
+btp-backup` after the deploy, or wait for the next night. Until the alarms (#26) watch backup
+age, check the journal.
+
+## Restore
+
+[`scripts/restore_backup.sh`](../scripts/restore_backup.sh) restores a dump in one
+transaction: if any statement fails, nothing changes. Both cases below need a dump on disk.
+The instance role can't read S3, so download with your own credentials:
+
+```bash
+export AWS_PROFILE=btp
+B=$(terraform -chdir=deploy/terraform/release output -raw data_bucket_name)
+aws s3 cp "s3://$B/backups/postgres/2026-12-24.dump" .
+```
+
+### On a laptop, for inspection
+
+Needs Docker and the repository. It runs beside `make up`: the restore project publishes no
+port.
+
+```bash
+scripts/restore_backup.sh 2026-12-24.dump
+```
+
+This starts compose project `btp-restore` with only a fresh Postgres, created with the same
+roles and schemas as the server. It restores the whole dump with its owners and grants, then
+prints:
+
+- the rows per table;
+- the first and last service day of `events.stop_events`;
+- the schedule versions.
+
+To compare with the server, run the count there too (`dc exec postgres psql -U postgres -d btp`):
+
+```sql
+SELECT relname, n_live_tup FROM pg_stat_user_tables
+WHERE schemaname = 'events' OR relname IN ('versions', 'version_activations') ORDER BY 1;
+SELECT count(*) FROM events.stop_events;
+```
+
+`n_live_tup` is an estimate; for exact numbers use `count(*)` per table. Rows written since the
+dump make the server's numbers larger, never smaller.
+
+To inspect the restored data, run
+`docker compose -p btp-restore exec postgres psql -U postgres -d btp`. To remove it, run
+`docker compose -p btp-restore down -v`.
+
+### Onto a new server, after an instance replacement
+
+First follow [If the instance is replaced](#if-the-instance-is-replaced) until the first deploy
+has finished: the stack runs, the current timetable is imported, and collection has started.
+Then, in a shell on the server ([`dc`](#open-a-shell-on-the-server)):
+
+1. **Stop the writers.** Ingest keeps collecting into Kafka, and the processor catches up from
+   Kafka afterwards:
+
+   ```bash
+   systemctl stop btp-dq-checks.timer btp-schedule-refresh.timer btp-schedule-activate.timer btp-backup.timer
+   dc stop stop-event-processor
+   ```
+
+2. **Get the dump onto the server.** On your machine, make a link that is valid for an hour:
+
+   ```bash
+   aws s3 presign "s3://$B/backups/postgres/2026-12-24.dump" --expires-in 3600
+   ```
+
+   On the server, keep the URL in single quotes:
+
+   ```bash
+   mkdir -p /var/tmp/btp-restore && cd /var/tmp/btp-restore
+   curl -fsS -o backup.dump '<presigned URL>'
+   ```
+
+3. **Re-import the schedule versions the old server had.** List them:
+
+   ```bash
+   /opt/btp/repo/scripts/restore_backup.sh --project btp-live --versions backup.dump
+   dc run --rm --no-deps -T schedule-import btp-schedule status     # what the new server has
+   ```
+
+   For each version that is `active`, `ready` or `retired` in the dump and missing from
+   `status`: presign `s3://$B/backups/gtfs/<version_id>.zip` on your machine, `curl` it into
+   `/var/tmp/btp-restore/` as above, then import it without activating it:
+
+   ```bash
+   dc run --rm --no-deps -T -v /var/tmp/btp-restore:/restore:ro schedule-import \
+     btp-schedule import --file /restore/<version_id>.zip
+   ```
+
+   An import refuses a feed that has already ended. That only matters for a version that served
+   the last few days before the backup, after a timetable change. Without it, those days'
+   stop events don't match the schedule in marts.
+
+4. **Restore.** This replaces the `events` tables and the bookkeeping rows. It deletes the
+   schedule data of any version the dump doesn't list, so that the next refresh can import that
+   version again cleanly. Then it prints the counts and any version still without data:
+
+   ```bash
+   /opt/btp/repo/scripts/restore_backup.sh --project btp-live backup.dump
+   ```
+
+5. **Rebuild the marts views and restart.** Dropping the `events` tables also dropped the
+   marts views that read them:
+
+   ```bash
+   dc up -d --no-build --no-deps metrics-jobs-apply && docker wait "$(dc ps -aq metrics-jobs-apply)"   # prints 0
+   dc start stop-event-processor
+   systemctl start btp-schedule-refresh        # imports and activates a version the dump didn't list
+   systemctl start btp-dq-checks.timer btp-schedule-refresh.timer btp-schedule-activate.timer btp-backup.timer
+   rm -rf /var/tmp/btp-restore
+   ```
+
+The processor resumes from its committed Kafka offsets. Data collected on the new server
+before step 1 was dropped in step 4, but Kafka still holds it, because the topic keeps 24
+hours. To write it again, reset the consumer group before starting the processor in step 5.
+Replays are idempotent:
+
+```bash
+dc exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 \
+  --group btp-processor --topic trip-updates --reset-offsets --to-earliest --execute
+```
+
+The gap between the backup and the new server's first poll stays a gap, which the status page
+shows. Raw snapshots from that time are still in `raw/` for 14 days.
 
 ## 13 December 2026: the timetable change
 
@@ -292,15 +471,20 @@ wait). A volume can't be shrunk.
 
 ## If the instance is replaced
 
-Postgres and Kafka live on the instance's root volume, which is deleted with it. Until nightly
-backups exist (#28, M3), **replacing the instance loses all collected data**. The release
-README explains what prevents an accidental replacement. After a deliberate rebuild:
+Postgres and Kafka live on the instance's root volume, which is deleted with it. Replacing the
+instance loses the data collected since the last nightly backup ([Backups](#backups)): up to a
+day, plus the time the server is down. Kafka's 24 hours of messages are lost with it; the raw
+snapshots in S3 aren't. The release README explains what prevents an accidental replacement.
+Before a deliberate rebuild, stop the processor (`dc stop stop-event-processor`), run
+`/opt/btp/repo/deploy/release/backup.sh --now`, and check the "uploaded" line. That dump holds
+everything up to the rebuild. Then:
 
 1. Apply Terraform; cloud-init installs Docker and Compose
    ([release README](../deploy/terraform/release/README.md#check-the-first-boot)).
 2. If the instance ID changed, update the `RELEASE_INSTANCE_ID` secret.
 3. Run `gh workflow run release.yml`. The first deploy clones the repository to
    `/opt/btp/repo`, and the first live schedule import takes several minutes.
+4. Restore the latest backup ([Restore onto a new server](#onto-a-new-server-after-an-instance-replacement)).
 
 ## Shut down
 
