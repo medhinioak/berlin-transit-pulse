@@ -6,7 +6,8 @@ fresh Postgres (its own compose project) and then again into that database as in
 server, and compares row counts and checksums each time.
 
 Run with `make up` and then `make test-integration`. Needs the docker CLI. The source stack is
-the compose project whose postgres publishes port 5432 (btp-fixtures, or btp-smoke in CI).
+the compose project whose postgres publishes BTP_PG_PORT (default 5432: btp-fixtures, or
+btp-smoke in CI).
 """
 
 import os
@@ -92,13 +93,13 @@ def _run(*cmd: str, env: dict[str, str]) -> None:
 
 @pytest.fixture
 def source() -> str:
-    """Return the compose project of the running stack: the one publishing Postgres on 5432."""
+    """Return the compose project of the running stack: the one publishing BTP_PG_PORT."""
     out = _docker(
         "ps",
         "--filter",
         "label=com.docker.compose.service=postgres",
         "--filter",
-        "publish=5432",
+        f"publish={os.environ.get('BTP_PG_PORT', '5432')}",
         "--format",
         '{{.Label "com.docker.compose.project"}}',
     )
@@ -189,6 +190,8 @@ def test_backup_restores_with_the_same_rows(
     dump = tmp_path / "backup.dump"
     _run("deploy/release/backup.sh", "--to-file", str(dump), env={"BTP_BACKUP_PROJECT": source})
     source_container = _postgres(source)
+    # Right after the dump: the processor adds a partition at each Berlin midnight.
+    source_tables = _event_tables(source_container)
     expected = _fingerprints(source_container)
     assert expected["events.stop_events"].startswith("2|")
     assert expected["events.trip_state"].startswith("2|")
@@ -197,7 +200,7 @@ def test_backup_restores_with_the_same_rows(
     _run("scripts/restore_backup.sh", str(dump), env={"BTP_RESTORE_PROJECT": restore_project})
     restored = _postgres(restore_project)
     assert _fingerprints(restored) == expected
-    assert _event_tables(restored) == _event_tables(source_container)
+    assert _event_tables(restored) == source_tables
     # Owners and grants come back: metrics-jobs can read what the processor owns.
     assert (
         _query(

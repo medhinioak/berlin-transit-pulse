@@ -217,8 +217,13 @@ metrics-jobs rebuilds from events.
    `s3://<data bucket>/backups/postgres/<YYYY-MM-DD>.dump` (UTC date). A listing then checks the
    stored size. The local file is deleted.
 
-`pg_dump` reads one consistent snapshot while collection goes on. The processor creates its
-day partitions two days ahead, so the dump's locks never hold it up.
+`pg_dump` reads one consistent snapshot while collection goes on. Its lock on
+`events.stop_events` would pause finalisation if the dump ran across Berlin midnight, when the
+processor creates the next partition. So a run started between 23:30 and 00:30 (by hand, or
+caught up at boot) waits until 00:30. A run caught up at boot also waits up to 5 minutes for
+Postgres to be ready. A dump over 5 GiB fails: a single upload takes no more, and the
+script would then need multipart uploads (each dump is a full copy of the stop events kept until
+the M4 export).
 
 A second run on the same UTC day finds the object and does nothing, because `backups/` can't be
 overwritten. A lifecycle rule deletes dumps after 30 days (31–32 objects). Any failed step
@@ -231,6 +236,7 @@ Check last night's:
 journalctl -u btp-backup --since yesterday   # "dump ok: … bytes", "uploaded s3://…"
 systemctl status btp-backup                  # result of the last run
 systemctl start btp-backup                   # run now (does nothing if today's exists)
+/opt/btp/repo/deploy/release/backup.sh --now # an extra dump, <date>T<HHMMSS>Z.dump
 ```
 
 Or from your machine (the instance role can list but not read):
@@ -469,8 +475,9 @@ Postgres and Kafka live on the instance's root volume, which is deleted with it.
 instance loses the data collected since the last nightly backup ([Backups](#backups)): up to a
 day, plus the time the server is down. Kafka's 24 hours of messages are lost with it; the raw
 snapshots in S3 aren't. The release README explains what prevents an accidental replacement.
-Before a deliberate rebuild, run `systemctl start btp-backup` (it does nothing if today's dump
-exists) and check that it uploaded. Then:
+Before a deliberate rebuild, stop the processor (`dc stop stop-event-processor`), run
+`/opt/btp/repo/deploy/release/backup.sh --now`, and check the "uploaded" line. That dump holds
+everything up to the rebuild. Then:
 
 1. Apply Terraform; cloud-init installs Docker and Compose
    ([release README](../deploy/terraform/release/README.md#check-the-first-boot)).

@@ -18,9 +18,7 @@
 # The restore is one transaction: if any statement fails, the database is left as it was.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
-COMPOSE_FILE=deploy/compose/compose.yaml
+COMPOSE_FILE="$(cd "$(dirname "$0")/.." && pwd)/deploy/compose/compose.yaml"
 IN_CONTAINER_DUMP=/tmp/btp-restore.dump
 IN_CONTAINER_LIST=/tmp/btp-restore.list
 
@@ -47,8 +45,8 @@ while [ "$#" -gt 1 ]; do
   esac
 done
 [ "$#" -eq 1 ] || usage
-dump=$1
-[ -s "$dump" ] || fail "$dump is missing or empty"
+[ -s "$1" ] || fail "$1 is missing or empty"
+dump="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 [ "$versions_only" = 0 ] || [ -n "$project" ] || fail "--versions needs --project"
 
 find_postgres() {

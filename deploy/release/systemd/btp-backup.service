@@ -12,5 +12,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/opt/btp/repo/deploy/release/backup.sh
-# A dump takes minutes; this only catches a hang.
-TimeoutStartSec=60min
+# A dump takes minutes, after waiting up to 5 min for Postgres at boot or up to an hour near
+# Berlin midnight (backup.sh); this only catches a hang.
+TimeoutStartSec=120min
